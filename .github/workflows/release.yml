@@ -1,0 +1,212 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to the pushed tag, or v<Cargo.toml version>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  web:
+    name: Build frontend (wasm)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+          target: wasm32-unknown-unknown
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install wasm-bindgen CLI
+        run: |
+          set -euo pipefail
+          version="$(awk '/^name = "wasm-bindgen"$/{f=1;next} f&&/^version/{gsub(/version = "|"/,"");print;exit}' Cargo.lock)"
+          echo "wasm-bindgen version: ${version}"
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/wasm-bindgen-${version}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL "$url" -o /tmp/wasm-bindgen.tar.gz
+          tar -xzf /tmp/wasm-bindgen.tar.gz -C /tmp
+          sudo install -m755 "/tmp/wasm-bindgen-${version}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          wasm-bindgen --version
+
+      - name: Install wasm-opt and esbuild
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+          npm install -g esbuild@0.25.5
+          wasm-opt --version
+          esbuild --version
+
+      - name: Build frontend
+        run: cargo xtask web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: crates/web/dist
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: web
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            musl: true
+            linker: x86_64-linux-musl-gcc
+            asset: yesplaymusic-linux-x86_64
+            binary: target/x86_64-unknown-linux-musl/release/yesplaymusic
+            smoke: true
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+            linker: aarch64-linux-musl-gcc
+            asset: yesplaymusic-linux-arm64
+            binary: target/aarch64-unknown-linux-musl/release/yesplaymusic
+            smoke: true
+          - name: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            musl: false
+            linker: ""
+            asset: yesplaymusic-windows-x86_64.exe
+            binary: target/x86_64-pc-windows-msvc/release/yesplaymusic.exe
+            smoke: false
+          - name: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            musl: false
+            linker: ""
+            asset: yesplaymusic-windows-arm64.exe
+            binary: target/aarch64-pc-windows-msvc/release/yesplaymusic.exe
+            smoke: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+          target: ${{ matrix.target }}
+          cache: true
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: crates/web/dist
+
+      - name: Install musl toolchain
+        if: matrix.musl
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y musl-tools musl-dev
+          "${{ matrix.linker }}" --version
+          echo "CC_${TARGET//-/_}=${{ matrix.linker }}" >> "$GITHUB_ENV"
+          echo "CXX_${TARGET//-/_}=${{ matrix.linker }}" >> "$GITHUB_ENV"
+
+      - name: Build binary
+        run: cargo build --release --locked --target ${{ matrix.target }} -p yesplaymusic
+
+      - name: Smoke test (Linux)
+        if: matrix.smoke
+        run: |
+          set -euo pipefail
+          BIN="$PWD/${{ matrix.binary }}"
+          if readelf -l "$BIN" | grep -q INTERP; then
+            echo "Binary is dynamically linked (PT_INTERP present)"
+            exit 1
+          fi
+          echo "Static binary check passed"
+          BIN="$BIN" ./scripts/smoke.sh
+
+      - name: Stage artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+          ls -lh "dist/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              tag="${GITHUB_REF_NAME}"
+            else
+              version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+              tag="v${version}"
+            fi
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ${tag}"
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -lh
+          sha256sum yesplaymusic-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: YesPlayMusic ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

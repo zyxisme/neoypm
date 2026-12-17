@@ -73,6 +73,26 @@ xtask/            构建编排：WASM → wasm-bindgen → wasm-opt → esbuild(
 
 API 支持情况见 [docs/api-support.md](docs/api-support.md)，部署说明见 [docs/deployment.md](docs/deployment.md)。
 
+## 发布（GitHub Actions 自动 Release）
+
+`.github/workflows/release.yml` 在推送 `v*` 标签时自动构建并发布 GitHub Release，也可以手动触发（Actions → Release → Run workflow）。
+
+```bash
+git tag -a v0.1.1 -m "YesPlayMusic v0.1.1"
+git push origin v0.1.1
+```
+
+流水线使用 GitHub 托管的多架构原生 runner：
+
+| 产物 | 目标 | Runner |
+|---|---|---|
+| `yesplaymusic-linux-x86_64` | `x86_64-unknown-linux-musl`（静态） | `ubuntu-24.04` |
+| `yesplaymusic-linux-arm64` | `aarch64-unknown-linux-musl`（静态） | `ubuntu-24.04-arm` |
+| `yesplaymusic-windows-x86_64.exe` | `x86_64-pc-windows-msvc` | `windows-latest` |
+| `yesplaymusic-windows-arm64.exe` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
+
+前端 WASM 只需在 Ubuntu 上构建一次（`cargo xtask web`），产物作为 artifact 传递给各平台，与 Rust 服务端一起编译进单文件。Release 附带 `SHA256SUMS.txt` 与自动生成的更新说明；Linux 产物在发布前会验证静态链接并运行 `scripts/smoke.sh`。
+
 ## 测试与校验
 
 ```bash
