@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/ncm-crypto",
+  "crates/ncm-api",
+  "crates/shared",
+  "crates/server",
+  "crates/web",
+  "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+thiserror = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "webpki-roots", "gzip", "brotli", "stream", "socks"] }
+axum = "0.8"
+rust-embed = { version = "8", features = ["compression", "interpolate-folder-path"] }
+mime_guess = "2"
+clap = { version = "4", features = ["derive", "env"] }
+url = "2"
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = ["console", "Window", "Document", "Element", "HtmlElement", "HtmlDocument", "Node", "NodeList", "Event", "EventTarget", "MouseEvent", "KeyboardEvent", "HtmlInputElement", "HtmlAudioElement", "AudioContext", "Navigator", "Storage", "Location", "History", "Headers", "Request", "RequestInit", "RequestMode", "Response", "AbortController", "AbortSignal", "CssStyleDeclaration", "DomTokenList", "HtmlMediaElement", "MediaMetadata", "MediaSession", "MediaSessionAction", "MediaSessionPlaybackState", "CustomEvent", "CustomEventInit", "HtmlDivElement", "HtmlButtonElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "Url", "UrlSearchParams", "Blob", "FormData", "ScrollToOptions", "Element", "HtmlImageElement", "CssStyleSheet", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Clipboard", "Performance", "Text", "Comment", "DocumentFragment", "Range", "Selection", "StorageEvent", "FocusEvent", "PointerEvent", "WheelEvent", "TouchEvent", "InputEvent", "SubmitEvent", "DomRect", "Screen", "MediaQueryList"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release.package."*"]
+opt-level = "s"

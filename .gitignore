@@ -1,0 +1,13 @@
+/target
+/crates/web/dist
+/data
+.DS_Store
+.idea
+.vscode
+*.swp
+.env
+.env.local
+node_modules
+
+# harness state
+.rpi/

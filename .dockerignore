@@ -1,0 +1,6 @@
+target
+crates/web/dist
+.git
+.rpi
+data
+node_modules
