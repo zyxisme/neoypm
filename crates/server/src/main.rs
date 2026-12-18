@@ -323,7 +323,13 @@ async fn spa_entry(State(state): State<AppState>, OriginalUri(uri): OriginalUri)
     }
     // Serve existing static asset if present.
     if let Some((bytes, mime)) = read_asset(&state, &path) {
-        let cache = if path.starts_with("/assets/") || path.ends_with(".wasm") {
+        // Only content-versioned URLs may be cached immutably. Unversioned
+        // WASM must be revalidated, otherwise an upgrade can mix old WASM with
+        // the new JS glue.
+        let versioned = uri
+            .query()
+            .is_some_and(|q| q.split('&').any(|kv| kv.starts_with("v=")));
+        let cache = if path.starts_with("/assets/") || (path.ends_with(".wasm") && versioned) {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"

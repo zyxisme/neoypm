@@ -1,10 +1,10 @@
 /* NeoYPM service worker: cache static shell, never cache /api. */
-var CACHE = 'neoypm-shell-v1';
+var CACHE = 'neoypm-shell-__BUILD_VERSION__';
 var SHELL = [
   '/',
   '/styles.css',
-  '/neoypm.js',
-  '/neoypm_bg.wasm',
+  '/neoypm.js?v=__BUILD_VERSION__',
+  '/neoypm_bg.wasm?v=__BUILD_VERSION__',
   '/manifest.webmanifest',
   '/icons/logo.png',
 ];

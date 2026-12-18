@@ -6,9 +6,3 @@ linker = "x86_64-linux-musl-gcc"
 
 [target.aarch64-unknown-linux-musl]
 linker = "aarch64-linux-musl-gcc"
-
-[target.wasm32-unknown-unknown]
-rustflags = [
-  "-C", "target-feature=-reference-types",
-  "-C", "target-feature=-multivalue",
-]

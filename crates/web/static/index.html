@@ -21,7 +21,7 @@
     </div>
     <noscript>需要启用 JavaScript 才能使用 NeoYPM。</noscript>
     <script type="module">
-      import init from '/neoypm.js';
+      import init from '/neoypm.js?v=__BUILD_VERSION__';
       init().catch(function (e) {
         console.error(e);
         var el = document.querySelector('.boot-sub');

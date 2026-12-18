@@ -51,14 +51,22 @@ fn build_web() -> Result<PathBuf> {
     }
     std::fs::create_dir_all(&dist)?;
 
-    run(Command::new("cargo").current_dir(&root).args([
-        "build",
-        "-p",
-        "web",
-        "--target",
-        "wasm32-unknown-unknown",
-        "--release",
-    ]))?;
+    // Keep custom sections (notably `target_features`) intact so wasm-bindgen
+    // detects the wasm feature set correctly. The final server binary is still
+    // stripped by the normal release profile.
+    let mut web_build = Command::new("cargo");
+    web_build
+        .current_dir(&root)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "false")
+        .args([
+            "build",
+            "-p",
+            "web",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--release",
+        ]);
+    run(&mut web_build)?;
 
     let wasm_src = root.join("target/wasm32-unknown-unknown/release/web.wasm");
     run(Command::new("wasm-bindgen").args([
@@ -96,21 +104,62 @@ fn build_web() -> Result<PathBuf> {
         "--log-level=warning",
     ]))?;
     std::fs::rename(&js_tmp, &js_out)?;
+
+    // Content-based version for cache busting. Unhashed JS/WASM URLs must never
+    // be cached as immutable across releases, otherwise browsers / service
+    // workers can mix JS glue from one wasm-bindgen generation with a WASM
+    // module from another one (e.g. Table.set type errors on load).
+    let wasm_bytes = std::fs::read(&wasm_out)?;
+    let js_bytes = std::fs::read(&js_out)?;
+    let version = build_version(&[&wasm_bytes, &js_bytes]);
+    let wasm_url = format!("neoypm_bg.wasm?v={version}");
+
+    let mut js_text = String::from_utf8(js_bytes)?;
+    const WASM_URL: &str = "\"neoypm_bg.wasm\"";
+    if !js_text.contains(WASM_URL) {
+        bail!("generated wasm-bindgen glue no longer contains {WASM_URL}");
+    }
+    js_text = js_text.replace(WASM_URL, &format!("\"{wasm_url}\""));
+    std::fs::write(&js_out, js_text)?;
     chrome99_scan(&js_out)?;
 
-    // Copy static assets.
+    // Copy static assets and stamp the build version into HTML / service worker.
     let static_dir = web_dir.join("static");
     copy_dir_recursive(&static_dir, &dist)?;
+    for name in ["index.html", "sw.js"] {
+        let path = dist.join(name);
+        let text = std::fs::read_to_string(&path)?;
+        if !text.contains("__BUILD_VERSION__") {
+            bail!(
+                "{} is missing __BUILD_VERSION__ placeholder",
+                path.display()
+            );
+        }
+        std::fs::write(&path, text.replace("__BUILD_VERSION__", &version))?;
+    }
 
     let wasm_size = std::fs::metadata(&wasm_out)?.len();
     let js_size = std::fs::metadata(&js_out)?.len();
     println!(
-        "web dist built: wasm {} KB, js {} KB, dir {}",
+        "web dist built: wasm {} KB, js {} KB, version {}, dir {}",
         wasm_size / 1024,
         js_size / 1024,
+        version,
         dist.display()
     );
     Ok(dist)
+}
+
+/// Deterministic content hash used for cache busting (FNV-1a 64-bit).
+fn build_version(parts: &[&[u8]]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for &byte in *part {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{hash:016x}")
 }
 
 /// Reject JS built-in APIs newer than Chrome 99 in the generated glue code.
