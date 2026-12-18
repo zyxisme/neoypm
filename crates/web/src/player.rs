@@ -99,7 +99,7 @@ fn save_player_state(ctx: &AppCtx) {
         "mode": state.mode,
         "time": state.time,
     });
-    util::storage_set_json("ypm.player", &value);
+    util::storage_set_json("neoypm.player", &value);
 }
 
 /// Play a queue starting at `index`.
@@ -449,7 +449,7 @@ pub fn play_personal_fm(ctx: &AppCtx) {
 }
 
 pub fn restore_player(ctx: &AppCtx) {
-    if let Some(raw) = util::storage_get("ypm.player") {
+    if let Some(raw) = util::storage_get("neoypm.player") {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
             let current: Option<Track> = value
                 .get("current")

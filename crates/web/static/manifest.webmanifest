@@ -1,6 +1,6 @@
 {
-  "name": "YesPlayMusic",
-  "short_name": "YesPlayMusic",
+  "name": "NeoYPM",
+  "short_name": "NeoYPM",
   "description": "高颜值的第三方网易云播放器（Rust 重写版）",
   "start_url": "/",
   "scope": "/",

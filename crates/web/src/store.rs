@@ -77,7 +77,7 @@ impl Default for Settings {
 impl Settings {
     /// Load settings, migrating the legacy YesPlayMusic `settings` object if present.
     pub fn load() -> Self {
-        if let Some(raw) = util::storage_get("ypm.settings") {
+        if let Some(raw) = util::storage_get("neoypm.settings") {
             if let Ok(s) = serde_json::from_str::<Settings>(&raw) {
                 return s;
             }
@@ -110,7 +110,7 @@ impl Settings {
 
     pub fn save(&self) {
         if let Ok(raw) = serde_json::to_string(self) {
-            util::storage_set("ypm.settings", &raw);
+            util::storage_set("neoypm.settings", &raw);
         }
     }
 

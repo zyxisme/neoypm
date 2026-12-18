@@ -1,4 +1,4 @@
-//! YesPlayMusic Rust frontend (Leptos 0.8 CSR + WASM, Chrome 99 target).
+//! NeoYPM Rust frontend (Leptos 0.8 CSR + WASM, Chrome 99 target).
 
 mod api;
 mod components;
@@ -51,7 +51,7 @@ fn App() -> impl IntoView {
             "index": state.index,
             "mode": state.mode,
         });
-        util::storage_set_json("ypm.player", &value);
+        util::storage_set_json("neoypm.player", &value);
     });
 
     view! {

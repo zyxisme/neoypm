@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${BIN:-$ROOT/target/x86_64-unknown-linux-musl/release/yesplaymusic}"
+BIN="${BIN:-$ROOT/target/x86_64-unknown-linux-musl/release/neoypm}"
 PORT="${PORT:-33100}"
 DATA_DIR="$(mktemp -d)"
 LOG="$(mktemp)"
@@ -27,10 +27,10 @@ done
 check() {
   local desc="$1" path="$2" expected="$3"
   local code
-  code="$(curl -sS -m 10 -o /tmp/ypm-smoke-body -w '%{http_code}' "http://127.0.0.1:$PORT$path")"
+  code="$(curl -sS -m 10 -o /tmp/neoypm-smoke-body -w '%{http_code}' "http://127.0.0.1:$PORT$path")"
   if [ "$code" != "$expected" ]; then
     echo "FAIL: $desc -> HTTP $code (expected $expected)"
-    cat /tmp/ypm-smoke-body
+    cat /tmp/neoypm-smoke-body
     exit 1
   fi
   echo "ok: $desc"
@@ -39,11 +39,11 @@ check() {
 check "health" "/api/health" 200
 check "spa fallback" "/playlist/12345" 200
 check "embedded css" "/styles.css" 200
-check "embedded wasm" "/ypm_bg.wasm" 200
+check "embedded wasm" "/neoypm_bg.wasm" 200
 check "unknown api -> 501" "/api/not-an-endpoint" 501
 check "local qr generation" "/api/login/qr/create?key=smoke&qrimg=true" 200
 
-if grep -q "data:image/png;base64" /tmp/ypm-smoke-body; then
+if grep -q "data:image/png;base64" /tmp/neoypm-smoke-body; then
   echo "ok: qr png data url"
 else
   echo "FAIL: qr png missing"

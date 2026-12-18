@@ -4,15 +4,15 @@
 
 ```bash
 cargo xtask dist
-sudo install -m755 target/x86_64-unknown-linux-musl/release/yesplaymusic /usr/local/bin/yesplaymusic
-sudo mkdir -p /var/lib/yesplaymusic
-sudo YPM_DATA_DIR=/var/lib/yesplaymusic YPM_PORT=3000 /usr/local/bin/yesplaymusic
+sudo install -m755 target/x86_64-unknown-linux-musl/release/neoypm /usr/local/bin/neoypm
+sudo mkdir -p /var/lib/neoypm
+sudo NEOYPM_DATA_DIR=/var/lib/neoypm NEOYPM_PORT=3000 /usr/local/bin/neoypm
 ```
 
 二进制内嵌前端与 API，除了可写的数据目录外不依赖任何文件。可用 `ldd` 验证：
 
 ```bash
-ldd target/x86_64-unknown-linux-musl/release/yesplaymusic
+ldd target/x86_64-unknown-linux-musl/release/neoypm
 # 预期输出：not a dynamic executable
 ```
 
@@ -20,18 +20,18 @@ ldd target/x86_64-unknown-linux-musl/release/yesplaymusic
 
 ```ini
 [Unit]
-Description=YesPlayMusic (Rust)
+Description=NeoYPM (Rust)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/yesplaymusic
-Environment=YPM_PORT=3000
-Environment=YPM_DATA_DIR=/var/lib/yesplaymusic
+ExecStart=/usr/local/bin/neoypm
+Environment=NEOYPM_PORT=3000
+Environment=NEOYPM_DATA_DIR=/var/lib/neoypm
 Environment=RUST_LOG=info,reqwest=warn
 Restart=on-failure
 DynamicUser=true
-StateDirectory=yesplaymusic
+StateDirectory=neoypm
 
 [Install]
 WantedBy=multi-user.target
@@ -43,8 +43,8 @@ WantedBy=multi-user.target
 
 ```bash
 cargo xtask dist
-docker build -t yesplaymusic-rust .
-docker run --rm -p 3000:3000 -v ypm-data:/data yesplaymusic-rust
+docker build -t neoypm-rust .
+docker run --rm -p 3000:3000 -v neoypm-data:/data neoypm-rust
 ```
 
 ## 3. 反向代理与 HTTPS
@@ -73,12 +73,12 @@ server {
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `--port` | `YPM_PORT` / `PORT` | `3000` | 监听端口 |
-| `--host` | `YPM_HOST` | `0.0.0.0` | 监听地址 |
-| `--data-dir` | `YPM_DATA_DIR` | `./data` | 保存 `anonymous_token` 与 `device_id` |
-| `--no-bootstrap` | `YPM_NO_BOOTSTRAP` | 关 | 启动时不注册匿名 token（离线/测试用） |
-| `--allow-client-overrides` | `YPM_ALLOW_CLIENT_OVERRIDES` | 关 | 允许 query 指定 `domain`/`proxy`，默认禁用 |
-| `--dist-dir` | `YPM_DIST_DIR` | 内嵌 | 开发时从目录读取前端静态文件 |
+| `--port` | `NEOYPM_PORT` / `PORT` | `3000` | 监听端口 |
+| `--host` | `NEOYPM_HOST` | `0.0.0.0` | 监听地址 |
+| `--data-dir` | `NEOYPM_DATA_DIR` | `./data` | 保存 `anonymous_token` 与 `device_id` |
+| `--no-bootstrap` | `NEOYPM_NO_BOOTSTRAP` | 关 | 启动时不注册匿名 token（离线/测试用） |
+| `--allow-client-overrides` | `NEOYPM_ALLOW_CLIENT_OVERRIDES` | 关 | 允许 query 指定 `domain`/`proxy`，默认禁用 |
+| `--dist-dir` | `NEOYPM_DIST_DIR` | 内嵌 | 开发时从目录读取前端静态文件 |
 
 其他环境变量：
 
@@ -94,5 +94,5 @@ server {
 
 ## 6. 升级与数据兼容
 
-- 前端 localStorage 使用 `ypm.settings` / `ypm.player`；首次启动会尝试从旧 YesPlayMusic 的 `settings` 字段迁移主题与音质设置。
+- 前端 localStorage 使用 `neoypm.settings` / `neoypm.player`；首次启动会尝试从旧 YesPlayMusic 的 `settings` 字段迁移主题与音质设置。
 - API 与前端均在二进制内，升级只需替换可执行文件并重启。

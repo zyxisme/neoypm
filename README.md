@@ -1,8 +1,8 @@
-# YesPlayMusic · Rust 全栈重写版
+# NeoYPM · Rust 全栈重写版
 
 将 [YesPlayMusic](https://github.com/qier222/YesPlayMusic) 的前端体验与
 [MFC-Creations/NeteaseCloudMusicApi](https://github.com/MFC-Creations/NeteaseCloudMusicApi)
-融合为一个 **Rust 全栈项目**：
+融合，并以 **NeoYPM** 为名用 Rust 全栈重写：
 
 - **一个 musl 静态二进制**：内嵌 axum 服务端、网易云 API 和 Leptos/WASM 前端，运行时不需要 Node、Python 或任何动态库。
 - **同源融合**：API 统一挂载在 `/api/*`，与前端同源，无跨域问题。
@@ -34,10 +34,10 @@ cargo install --version 0.2.130 wasm-bindgen-cli   # 或下载官方预编译包
 cargo xtask dist
 ```
 
-产物位于 `target/x86_64-unknown-linux-musl/release/yesplaymusic`，单文件静态链接，可直接运行：
+产物位于 `target/x86_64-unknown-linux-musl/release/neoypm`，单文件静态链接，可直接运行：
 
 ```bash
-./target/x86_64-unknown-linux-musl/release/yesplaymusic --port 3000
+./target/x86_64-unknown-linux-musl/release/neoypm --port 3000
 ```
 
 然后打开 `http://localhost:3000`。
@@ -46,12 +46,12 @@ cargo xtask dist
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `--port` | `YPM_PORT` / `PORT` | `3000` | 监听端口 |
-| `--host` | `YPM_HOST` | `0.0.0.0` | 监听地址 |
-| `--data-dir` | `YPM_DATA_DIR` | `./data` | `anonymous_token`、`device_id` 存放目录 |
-| `--allow-client-overrides` | `YPM_ALLOW_CLIENT_OVERRIDES` | 关闭 | 允许客户端通过 query 指定 `domain`/`proxy`（有 SSRF/开放代理风险，默认禁止） |
-| `--dist-dir` | `YPM_DIST_DIR` | 内嵌资源 | 开发时改为从磁盘读取前端产物 |
-| `--no-bootstrap` | `YPM_NO_BOOTSTRAP` | 关闭 | 跳过启动时的匿名 token 注册 |
+| `--port` | `NEOYPM_PORT` / `PORT` | `3000` | 监听端口 |
+| `--host` | `NEOYPM_HOST` | `0.0.0.0` | 监听地址 |
+| `--data-dir` | `NEOYPM_DATA_DIR` | `./data` | `anonymous_token`、`device_id` 存放目录 |
+| `--allow-client-overrides` | `NEOYPM_ALLOW_CLIENT_OVERRIDES` | 关闭 | 允许客户端通过 query 指定 `domain`/`proxy`（有 SSRF/开放代理风险，默认禁止） |
+| `--dist-dir` | `NEOYPM_DIST_DIR` | 内嵌资源 | 开发时改为从磁盘读取前端产物 |
+| `--no-bootstrap` | `NEOYPM_NO_BOOTSTRAP` | 关闭 | 跳过启动时的匿名 token 注册 |
 
 另外支持 `NETEASE_COOKIE` 环境变量作为兜底登录 Cookie；`RUST_LOG` 控制日志级别。
 
@@ -69,7 +69,7 @@ xtask/            构建编排：WASM → wasm-bindgen → wasm-opt → esbuild(
 
 - **加密**：与 Node 版 `util/crypto.js` 逐字节对齐，测试夹具直接来自 Node 侧生成结果（`crates/ncm-crypto/tests/fixtures/golden.json`）。
 - **传输**：默认 eapi，显式 weapi/linuxapi/api 均支持；保留 Node 版的特殊状态码映射、`Set-Cookie` 清洗、响应 `e_r` 解密等行为。
-- **前端**：全 Rust，无 npm 构建链；状态与缓存使用 localStorage（`ypm.settings`、`ypm.player`）。
+- **前端**：全 Rust，无 npm 构建链；状态与缓存使用 localStorage（`neoypm.settings`、`neoypm.player`）。
 
 API 支持情况见 [docs/api-support.md](docs/api-support.md)，部署说明见 [docs/deployment.md](docs/deployment.md)。
 
@@ -78,7 +78,7 @@ API 支持情况见 [docs/api-support.md](docs/api-support.md)，部署说明见
 `.github/workflows/release.yml` 在推送 `v*` 标签时自动构建并发布 GitHub Release，也可以手动触发（Actions → Release → Run workflow）。
 
 ```bash
-git tag -a v0.1.1 -m "YesPlayMusic v0.1.1"
+git tag -a v0.1.1 -m "NeoYPM v0.1.1"
 git push origin v0.1.1
 ```
 
@@ -86,10 +86,10 @@ git push origin v0.1.1
 
 | 产物 | 目标 | Runner |
 |---|---|---|
-| `yesplaymusic-linux-x86_64` | `x86_64-unknown-linux-musl`（静态） | `ubuntu-24.04` |
-| `yesplaymusic-linux-arm64` | `aarch64-unknown-linux-musl`（静态） | `ubuntu-24.04-arm` |
-| `yesplaymusic-windows-x86_64.exe` | `x86_64-pc-windows-msvc` | `windows-latest` |
-| `yesplaymusic-windows-arm64.exe` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
+| `neoypm-linux-x86_64` | `x86_64-unknown-linux-musl`（静态） | `ubuntu-24.04` |
+| `neoypm-linux-arm64` | `aarch64-unknown-linux-musl`（静态） | `ubuntu-24.04-arm` |
+| `neoypm-windows-x86_64.exe` | `x86_64-pc-windows-msvc` | `windows-latest` |
+| `neoypm-windows-arm64.exe` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
 
 前端 WASM 只需在 Ubuntu 上构建一次（`cargo xtask web`），产物作为 artifact 传递给各平台，与 Rust 服务端一起编译进单文件。Release 附带 `SHA256SUMS.txt` 与自动生成的更新说明；Linux 产物在发布前会验证静态链接并运行 `scripts/smoke.sh`。
 

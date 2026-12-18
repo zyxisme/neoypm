@@ -81,32 +81,32 @@ jobs:
             target: x86_64-unknown-linux-musl
             musl: true
             linker: x86_64-linux-musl-gcc
-            asset: yesplaymusic-linux-x86_64
-            binary: target/x86_64-unknown-linux-musl/release/yesplaymusic
+            asset: neoypm-linux-x86_64
+            binary: target/x86_64-unknown-linux-musl/release/neoypm
             smoke: true
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             musl: true
             linker: aarch64-linux-musl-gcc
-            asset: yesplaymusic-linux-arm64
-            binary: target/aarch64-unknown-linux-musl/release/yesplaymusic
+            asset: neoypm-linux-arm64
+            binary: target/aarch64-unknown-linux-musl/release/neoypm
             smoke: true
           - name: windows-x86_64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             musl: false
             linker: ""
-            asset: yesplaymusic-windows-x86_64.exe
-            binary: target/x86_64-pc-windows-msvc/release/yesplaymusic.exe
+            asset: neoypm-windows-x86_64.exe
+            binary: target/x86_64-pc-windows-msvc/release/neoypm.exe
             smoke: false
           - name: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             musl: false
             linker: ""
-            asset: yesplaymusic-windows-arm64.exe
-            binary: target/aarch64-pc-windows-msvc/release/yesplaymusic.exe
+            asset: neoypm-windows-arm64.exe
+            binary: target/aarch64-pc-windows-msvc/release/neoypm.exe
             smoke: false
     defaults:
       run:
@@ -139,7 +139,7 @@ jobs:
           echo "CXX_${TARGET//-/_}=${{ matrix.linker }}" >> "$GITHUB_ENV"
 
       - name: Build binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p yesplaymusic
+        run: cargo build --release --locked --target ${{ matrix.target }} -p neoypm
 
       - name: Smoke test (Linux)
         if: matrix.smoke
@@ -200,13 +200,13 @@ jobs:
           set -euo pipefail
           cd dist
           ls -lh
-          sha256sum yesplaymusic-* > SHA256SUMS.txt
+          sha256sum neoypm-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: YesPlayMusic ${{ steps.meta.outputs.tag }}
+          name: NeoYPM ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: dist/*

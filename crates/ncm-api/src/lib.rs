@@ -3,7 +3,7 @@
 //! NetEase Cloud Music API core: transport, signing and endpoint registry.
 //!
 //! Rust port of the subset of `MFC-Creations/NeteaseCloudMusicApi` required by
-//! the YesPlayMusic frontend, plus room for additional endpoints.
+//! the NeoYPM frontend, plus room for additional endpoints.
 
 pub mod client;
 pub mod cookie;

@@ -1,10 +1,10 @@
-/* YesPlayMusic service worker: cache static shell, never cache /api. */
-var CACHE = 'ypm-shell-v1';
+/* NeoYPM service worker: cache static shell, never cache /api. */
+var CACHE = 'neoypm-shell-v1';
 var SHELL = [
   '/',
   '/styles.css',
-  '/ypm.js',
-  '/ypm_bg.wasm',
+  '/neoypm.js',
+  '/neoypm_bg.wasm',
   '/manifest.webmanifest',
   '/icons/logo.png',
 ];

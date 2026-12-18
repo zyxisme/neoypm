@@ -3,10 +3,10 @@
 # NetEase Cloud Music API embedded, so a scratch image is enough.
 FROM scratch
 WORKDIR /data
-ENV YPM_HOST=0.0.0.0 \
-    YPM_PORT=3000 \
-    YPM_DATA_DIR=/data
-COPY target/x86_64-unknown-linux-musl/release/yesplaymusic /yesplaymusic
+ENV NEOYPM_HOST=0.0.0.0 \
+    NEOYPM_PORT=3000 \
+    NEOYPM_DATA_DIR=/data
+COPY target/x86_64-unknown-linux-musl/release/neoypm /neoypm
 EXPOSE 3000
 VOLUME ["/data"]
-ENTRYPOINT ["/yesplaymusic"]
+ENTRYPOINT ["/neoypm"]

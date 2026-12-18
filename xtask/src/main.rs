@@ -1,4 +1,4 @@
-//! Build orchestration for the YesPlayMusic Rust rewrite.
+//! Build orchestration for the NeoYPM Rust rewrite.
 //!
 //! Usage:
 //!   cargo xtask web    - build WASM frontend into crates/web/dist
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Parser)]
-#[command(name = "xtask", about = "YesPlayMusic build tasks")]
+#[command(name = "xtask", about = "NeoYPM build tasks")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -66,14 +66,14 @@ fn build_web() -> Result<PathBuf> {
         "web",
         "--no-typescript",
         "--out-name",
-        "ypm",
+        "neoypm",
         "--out-dir",
         dist.to_str().unwrap(),
         wasm_src.to_str().unwrap(),
     ]))?;
 
-    let wasm_out = dist.join("ypm_bg.wasm");
-    let wasm_opt = dist.join("ypm_bg.opt.wasm");
+    let wasm_out = dist.join("neoypm_bg.wasm");
+    let wasm_opt = dist.join("neoypm_bg.opt.wasm");
     run(Command::new("wasm-opt").args([
         "-Oz",
         "--enable-bulk-memory",
@@ -87,8 +87,8 @@ fn build_web() -> Result<PathBuf> {
     std::fs::rename(&wasm_opt, &wasm_out)?;
 
     // Transpile generated JS glue to Chrome 99 syntax.
-    let js_out = dist.join("ypm.js");
-    let js_tmp = dist.join("ypm.esbuild.js");
+    let js_out = dist.join("neoypm.js");
+    let js_tmp = dist.join("neoypm.esbuild.js");
     run(Command::new("esbuild").args([
         js_out.to_str().unwrap(),
         "--target=chrome99",
@@ -169,9 +169,9 @@ fn build_dist() -> Result<()> {
         "--target",
         "x86_64-unknown-linux-musl",
         "-p",
-        "yesplaymusic",
+        "neoypm",
     ]))?;
-    let binary = root.join("target/x86_64-unknown-linux-musl/release/yesplaymusic");
+    let binary = root.join("target/x86_64-unknown-linux-musl/release/neoypm");
     if !binary.exists() {
         bail!("binary missing: {}", binary.display());
     }

@@ -18,28 +18,28 @@ struct Assets;
 
 #[derive(Parser, Debug, Clone)]
 #[command(
-    name = "yesplaymusic",
+    name = "neoypm",
     version,
-    about = "YesPlayMusic + NetEase Cloud Music API (Rust)"
+    about = "NeoYPM + NetEase Cloud Music API (Rust)"
 )]
 struct Args {
     /// Listen port
-    #[arg(short = 'p', long, env = "YPM_PORT", default_value_t = 3000)]
+    #[arg(short = 'p', long, env = "NEOYPM_PORT", default_value_t = 3000)]
     port: u16,
     /// Listen host
-    #[arg(long, env = "YPM_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "NEOYPM_HOST", default_value = "0.0.0.0")]
     host: String,
     /// Directory for anonymous_token / device_id state
-    #[arg(long, env = "YPM_DATA_DIR", default_value = "./data")]
+    #[arg(long, env = "NEOYPM_DATA_DIR", default_value = "./data")]
     data_dir: String,
     /// Allow clients to override upstream domain/proxy via query params (unsafe)
-    #[arg(long, env = "YPM_ALLOW_CLIENT_OVERRIDES", action = clap::ArgAction::SetTrue)]
+    #[arg(long, env = "NEOYPM_ALLOW_CLIENT_OVERRIDES", action = clap::ArgAction::SetTrue)]
     allow_client_overrides: bool,
     /// Serve frontend from this directory instead of embedded assets (dev only)
-    #[arg(long, env = "YPM_DIST_DIR")]
+    #[arg(long, env = "NEOYPM_DIST_DIR")]
     dist_dir: Option<String>,
     /// Skip fetching the anonymous token on startup
-    #[arg(long, env = "YPM_NO_BOOTSTRAP", action = clap::ArgAction::SetTrue)]
+    #[arg(long, env = "NEOYPM_NO_BOOTSTRAP", action = clap::ArgAction::SetTrue)]
     no_bootstrap: bool,
 }
 
@@ -82,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
 
     let addr: SocketAddr = format!("{}:{}", args.host, args.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("YesPlayMusic 已启动: http://{addr}");
+    tracing::info!("NeoYPM 已启动: http://{addr}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -104,7 +104,7 @@ fn build_router(state: AppState) -> Router {
 async fn health() -> impl IntoResponse {
     axum::Json(json!({
         "status": "ok",
-        "service": "yesplaymusic",
+        "service": "neoypm",
         "version": env!("CARGO_PKG_VERSION"),
         "endpoints": ncm_api::SUPPORTED_ROUTES.len(),
     }))
@@ -333,7 +333,7 @@ mod tests {
 
     fn test_state() -> AppState {
         let dir = std::env::temp_dir().join(format!(
-            "ypm-http-test-{}",
+            "neoypm-http-test-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -402,8 +402,8 @@ mod tests {
     async fn static_assets_are_embedded() {
         for (path, expected) in [
             ("/styles.css", "text/css"),
-            ("/ypm.js", "javascript"),
-            ("/ypm_bg.wasm", "wasm"),
+            ("/neoypm.js", "javascript"),
+            ("/neoypm_bg.wasm", "wasm"),
             ("/manifest.webmanifest", "manifest"),
         ] {
             let response = build_router(test_state())

@@ -207,7 +207,7 @@ pub fn Sidebar() -> impl IntoView {
         <aside class="sidebar">
             <div class="brand" on:click=move |_| nav_brand("/", Default::default())>
                 <div class="brand-logo">"♪"</div>
-                <div class="brand-text">"YesPlayMusic"</div>
+                <div class="brand-text">"NeoYPM"</div>
             </div>
             <nav class="nav">
                 <NavLink href="/" label="发现音乐" icon="🏠" />

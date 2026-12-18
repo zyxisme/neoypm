@@ -30,7 +30,7 @@ pub fn HomePage() -> impl IntoView {
             <div class="hero">
                 <div class="hero-text">
                     <h1>"发现音乐"</h1>
-                    <p>"用 Rust 重写的 YesPlayMusic：内嵌网易云 API，单二进制部署。"</p>
+                    <p>"用 Rust 重写的 NeoYPM：内嵌网易云 API，单二进制部署。"</p>
                     <div class="hero-actions">
                         <button class="btn primary" on:click={
                             let ctx = ctx.clone();
@@ -1096,8 +1096,8 @@ pub fn SettingsPage() -> impl IntoView {
                             <div class="setting-desc">"清空设置、播放队列等本地存储并刷新页面"</div>
                         </div>
                         <button class="btn danger" on:click=move |_| {
-                            util::storage_remove("ypm.settings");
-                            util::storage_remove("ypm.player");
+                            util::storage_remove("neoypm.settings");
+                            util::storage_remove("neoypm.player");
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().reload();
                             }
@@ -1108,7 +1108,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <section class="settings-card">
                     <h2>"关于"</h2>
                     <p class="about-text">
-                        "YesPlayMusic Rust 重写版：Leptos CSR/WASM 前端 + axum 服务端 + 内嵌网易云 API，单个 musl 静态二进制即可运行。"
+                        "NeoYPM Rust 重写版：Leptos CSR/WASM 前端 + axum 服务端 + 内嵌网易云 API，单个 musl 静态二进制即可运行。"
                     </p>
                     <div class="about-meta">
                         <span>"前端目标：Chrome 99+"</span>
