@@ -1,11 +1,13 @@
 //! Audio playback controller, queue management and lyrics fetching.
+//! Mirrors YesPlayMusic's Player semantics (repeat off/on/one, shuffle,
+//! reversed mode, play-next queue, personal FM, playlist sources).
 
-use crate::store::{AppCtx, PlayMode};
+use crate::store::{AppCtx, PlaylistSource, RepeatMode};
 use crate::{api, util};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::Track;
+use shared::{CloudTrack, Track};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -16,10 +18,23 @@ thread_local! {
     static AUDIO: RefCell<Option<HtmlAudioElement>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static KEEPALIVE: RefCell<Vec<Box<dyn std::any::Any>>> = const { RefCell::new(Vec::new()) };
+    static FM_LOADING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn audio() -> Option<HtmlAudioElement> {
     AUDIO.with(|a| a.borrow().clone())
+}
+
+fn next_generation() -> u64 {
+    GENERATION.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    })
+}
+
+fn is_current_generation(generation: u64) -> bool {
+    GENERATION.with(|g| g.get() == generation)
 }
 
 /// Create the shared `<audio>` element and attach ended/error listeners.
@@ -43,7 +58,17 @@ pub fn init_audio(ctx: &AppCtx) {
     {
         let ctx = ctx.clone();
         let ended = Closure::<dyn FnMut()>::new(move || {
-            play_next(&ctx, false);
+            let state = ctx.player.get_untracked();
+            if state.is_personal_fm {
+                play_next_fm(&ctx);
+            } else if state.repeat_mode == RepeatMode::One {
+                if let Some(a) = audio() {
+                    a.set_current_time(0.0);
+                    resume(&ctx);
+                }
+            } else {
+                play_next(&ctx, false);
+            }
         });
         player_el.set_onended(Some(ended.as_ref().unchecked_ref()));
         KEEPALIVE.with(|k| k.borrow_mut().push(Box::new(ended)));
@@ -85,137 +110,11 @@ pub fn init_audio(ctx: &AppCtx) {
         player_el.set_ontimeupdate(Some(tick.as_ref().unchecked_ref()));
         KEEPALIVE.with(|k| k.borrow_mut().push(Box::new(tick)));
     }
-    // restore volume
     let settings = ctx.settings.get_untracked();
     player_el.set_volume(settings.volume.clamp(0.0, 1.0));
 }
 
-fn save_player_state(ctx: &AppCtx) {
-    let state = ctx.player.get_untracked();
-    let value = serde_json::json!({
-        "current": state.current,
-        "queue": state.queue,
-        "index": state.index,
-        "mode": state.mode,
-        "time": state.time,
-    });
-    util::storage_set_json("neoypm.player", &value);
-}
-
-/// Play a queue starting at `index`.
-pub fn play_track(ctx: &AppCtx, queue: Vec<Track>, index: usize) {
-    let Some(track) = queue.get(index).cloned() else {
-        return;
-    };
-    let generation = GENERATION.with(|g| {
-        let next = g.get().wrapping_add(1);
-        g.set(next);
-        next
-    });
-    ctx.player.update(|p| {
-        p.current = Some(track.clone());
-        p.queue = queue.clone();
-        p.index = index;
-        p.playing = false;
-        p.loading = true;
-        p.time = 0.0;
-        p.duration = track.duration_ms() as f64 / 1000.0;
-        p.show_lyrics = false;
-    });
-    ctx.lyrics.set(Vec::new());
-    save_player_state(ctx);
-    update_media_session(&track, false);
-
-    let ctx = ctx.clone();
-    spawn_local(async move {
-        let quality = ctx.settings.get_untracked().quality;
-        let br = util::quality_br(&quality);
-        let id = track.id;
-
-        // Fetch URL and lyric concurrently-ish (lyric is best effort).
-        let lctx = ctx.clone();
-        spawn_local(async move {
-            if let Ok(text) = api::fetch_lyric(id).await {
-                if GENERATION.with(|g| g.get()) == generation {
-                    lctx.lyrics.set(util::parse_lrc(&text));
-                }
-            }
-        });
-
-        match api::fetch_song_url(id, br).await {
-            Ok(url) => {
-                if GENERATION.with(|g| g.get()) != generation {
-                    return;
-                }
-                if let Some(a) = audio() {
-                    a.set_src(&url);
-                    a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
-                    a.load();
-                    let promise = a.play();
-                    match promise {
-                        Ok(p) => {
-                            let ctx2 = ctx.clone();
-                            spawn_local(async move {
-                                match JsFuture::from(p).await {
-                                    Ok(_) => {
-                                        if GENERATION.with(|g| g.get()) == generation {
-                                            ctx2.player.update(|pl| {
-                                                pl.playing = true;
-                                                pl.loading = false;
-                                            });
-                                            update_media_session(
-                                                ctx2.player
-                                                    .get_untracked()
-                                                    .current
-                                                    .as_ref()
-                                                    .unwrap(),
-                                                true,
-                                            );
-                                        }
-                                    }
-                                    Err(_) => {
-                                        ctx2.player.update(|pl| {
-                                            pl.playing = false;
-                                            pl.loading = false;
-                                        });
-                                    }
-                                }
-                            });
-                        }
-                        Err(_) => {
-                            ctx.player.update(|pl| {
-                                pl.playing = false;
-                                pl.loading = false;
-                            });
-                            ctx.toast("无法开始播放，请检查音源");
-                        }
-                    }
-                }
-            }
-            Err(message) => {
-                if GENERATION.with(|g| g.get()) != generation {
-                    return;
-                }
-                ctx.player.update(|p| {
-                    p.playing = false;
-                    p.loading = false;
-                });
-                ctx.toast(message);
-                // Advance automatically after a short delay so a broken track
-                // doesn't stall the whole queue.
-                let ctx2 = ctx.clone();
-                spawn_local(async move {
-                    TimeoutFuture::new(1500).await;
-                    if GENERATION.with(|g| g.get()) == generation {
-                        play_next(&ctx2, false);
-                    }
-                });
-            }
-        }
-    });
-}
-
-fn update_media_session(track: &Track, playing: bool) {
+fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -228,7 +127,7 @@ fn update_media_session(track: &Track, playing: bool) {
     let set = |obj: &js_sys::Object, key: &str, value: &JsValue| {
         let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), value);
     };
-    let cover = track.cover(512);
+    let cover = track.cover_or_default(512);
     let artwork_item = js_sys::Object::new();
     set(&artwork_item, "src", &JsValue::from_str(&cover));
     let artwork = js_sys::Array::of1(&artwork_item);
@@ -247,6 +146,698 @@ fn update_media_session(track: &Track, playing: bool) {
         &JsValue::from_str("playbackState"),
         &JsValue::from_str(state),
     );
+    let _ = ctx;
+}
+
+pub fn restore_player(ctx: &AppCtx) {
+    let mut restored = false;
+    if let Some(raw) = util::storage_get("player") {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if value.get("current").map(|c| !c.is_null()).unwrap_or(false) {
+                if let Ok(mut ui) = serde_json::from_value::<crate::store::PlayerUi>(value) {
+                    ui.playing = false;
+                    ui.loading = false;
+                    ctx.player.update(|p| *p = ui);
+                    restored = true;
+                }
+            }
+        }
+    }
+    // Migrate the earlier NeoYPM player schema (queue of Track objects).
+    if !restored {
+        if let Some(raw) = util::storage_get("neoypm.player") {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let current: Option<Track> = value
+                    .get("current")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok());
+                let queue: Vec<Track> = value
+                    .get("queue")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                if current.is_some() {
+                    let ids: Vec<i64> = queue.iter().map(|t| t.id).collect();
+                    let time = value.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    ctx.player.update(|p| {
+                        p.current = current;
+                        p.list = ids;
+                        p.index = index;
+                        p.time = time;
+                        p.enabled = true;
+                    });
+                    restored = true;
+                }
+            }
+        }
+    }
+    if restored {
+        let settings = ctx.settings.get_untracked();
+        ctx.player.update(|p| {
+            p.volume = settings.volume;
+            p.enabled = true;
+        });
+        if let Some(track) = ctx.player.get_untracked().current {
+            util::set_document_title(&format!(
+                "{} · {} - YesPlayMusic",
+                track.name,
+                track.artist_names()
+            ));
+        }
+    }
+}
+
+fn save_player_state(ctx: &AppCtx) {
+    let state = ctx.player.get_untracked();
+    if let Ok(value) = serde_json::to_value(state) {
+        util::storage_set_json("player", &value);
+    }
+}
+
+/// Start playing an already-resolved track.
+pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
+    // Report the previous track's listening time (NetEase play history).
+    let prev_state = ctx.player.get_untracked();
+    if let Some(prev) = prev_state.current {
+        if prev.id != track.id && prev_state.time >= 1.0 {
+            let source_id = prev_state.playlist_source.id;
+            let time = prev_state.time as u64;
+            let prev_id = prev.id;
+            spawn_local(async move {
+                let _ = api::scrobble(prev_id, source_id, time).await;
+            });
+        }
+    }
+    let generation = next_generation();
+    ctx.player.update(|p| {
+        p.current = Some(track.clone());
+        p.playing = false;
+        p.loading = true;
+        p.time = 0.0;
+        p.duration = track.duration_ms() as f64 / 1000.0;
+        p.enabled = true;
+        p.muted = false;
+    });
+    ctx.lyrics.set(crate::store::LyricState::default());
+    save_player_state(ctx);
+    update_media_session(ctx, &track, false);
+    util::set_document_title(&format!(
+        "{} · {} - YesPlayMusic",
+        track.name,
+        track.artist_names()
+    ));
+
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        let id = track.id;
+
+        // Fetch lyric in parallel (best effort).
+        let lctx = ctx.clone();
+        spawn_local(async move {
+            if let Ok(payload) = api::fetch_lyric_full(id).await {
+                if is_current_generation(generation) {
+                    lctx.lyrics.set(crate::store::LyricState {
+                        lrc: payload.lrc.map(|l| l.lyric).unwrap_or_default(),
+                        tlyric: payload.tlyric.map(|l| l.lyric).unwrap_or_default(),
+                        romalrc: payload.romalrc.map(|l| l.lyric).unwrap_or_default(),
+                    });
+                }
+            }
+        });
+
+        let br = ctx.settings.get_untracked().quality_br().to_string();
+        match api::fetch_song_url(id, &br).await {
+            Ok(url) => {
+                if !is_current_generation(generation) {
+                    return;
+                }
+                if let Some(a) = audio() {
+                    a.set_src(&url);
+                    a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
+                    a.set_muted(false);
+                    a.load();
+                    if autoplay {
+                        let promise = a.play();
+                        match promise {
+                            Ok(p) => {
+                                let ctx2 = ctx.clone();
+                                spawn_local(async move {
+                                    match JsFuture::from(p).await {
+                                        Ok(_) => {
+                                            if is_current_generation(generation) {
+                                                ctx2.player.update(|pl| {
+                                                    pl.playing = true;
+                                                    pl.loading = false;
+                                                });
+                                                if let Some(t) = ctx2.player.get_untracked().current
+                                                {
+                                                    update_media_session(&ctx2, &t, true);
+                                                }
+                                            }
+                                        }
+                                        Err(_) => {
+                                            ctx2.player.update(|pl| {
+                                                pl.playing = false;
+                                                pl.loading = false;
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                            Err(_) => {
+                                ctx.player.update(|pl| {
+                                    pl.playing = false;
+                                    pl.loading = false;
+                                });
+                                ctx.toast("无法开始播放，请检查音源");
+                            }
+                        }
+                    } else {
+                        ctx.player.update(|pl| pl.loading = false);
+                    }
+                }
+            }
+            Err(message) => {
+                if !is_current_generation(generation) {
+                    return;
+                }
+                ctx.player.update(|p| {
+                    p.playing = false;
+                    p.loading = false;
+                });
+                ctx.toast(format!("无法播放 {}：{message}", track.name));
+                // Automatically advance so a broken track doesn't stall the queue.
+                let ctx2 = ctx.clone();
+                spawn_local(async move {
+                    TimeoutFuture::new(1200).await;
+                    if is_current_generation(generation) {
+                        if ctx2.player.get_untracked().is_personal_fm {
+                            play_next_fm(&ctx2);
+                        } else {
+                            play_next(&ctx2, false);
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn prepare_list(player: &mut crate::store::PlayerUi, ids: Vec<i64>, start_id: i64) {
+    player.list = ids;
+    player.play_next_list.clear();
+    let start_index = player
+        .list
+        .iter()
+        .position(|id| *id == start_id)
+        .unwrap_or(0);
+    player.index = start_index;
+    if player.shuffle {
+        let current_id = player.list.get(start_index).copied().unwrap_or(start_id);
+        let mut rest: Vec<i64> = player
+            .list
+            .iter()
+            .copied()
+            .filter(|id| *id != current_id)
+            .collect();
+        shuffle_vec(&mut rest);
+        player.shuffled_list = Vec::with_capacity(player.list.len());
+        player.shuffled_list.push(current_id);
+        player.shuffled_list.extend(rest);
+        player.shuffled_index = 0;
+    } else {
+        player.shuffled_list.clear();
+        player.shuffled_index = 0;
+    }
+}
+
+fn shuffle_vec(items: &mut [i64]) {
+    let len = items.len();
+    if len <= 1 {
+        return;
+    }
+    for i in (1..len).rev() {
+        let j = (js_sys::Math::random() * (i as f64 + 1.0)) as usize;
+        let j = j.min(i);
+        items.swap(i, j);
+    }
+}
+
+/// Play a list of loaded tracks starting at `index`.
+pub fn play_tracks(ctx: &AppCtx, tracks: Vec<Track>, index: usize, source: PlaylistSource) {
+    let Some(track) = tracks.get(index).cloned() else {
+        return;
+    };
+    let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+    let start_id = track.id;
+    ctx.player.update(|p| {
+        p.is_personal_fm = false;
+        p.playlist_source = source;
+        prepare_list(p, ids, start_id);
+        p.index = index;
+        if p.shuffle {
+            if let Some(pos) = p.shuffled_list.iter().position(|id| *id == start_id) {
+                p.shuffled_index = pos;
+            }
+        }
+    });
+    start_track(ctx, track, true);
+}
+
+pub fn play_track_on_list_by_id(ctx: &AppCtx, tracks: Vec<Track>, id: i64, source: PlaylistSource) {
+    if let Some(index) = tracks.iter().position(|t| t.id == id) {
+        play_tracks(ctx, tracks, index, source);
+    }
+}
+
+/// Play a raw list of track IDs (e.g. from playlist.trackIds) starting at `start_id`.
+pub fn play_ids(ctx: &AppCtx, ids: Vec<i64>, start_id: Option<i64>, source: PlaylistSource) {
+    if ids.is_empty() {
+        return;
+    }
+    let start = start_id.filter(|id| ids.contains(id)).unwrap_or(ids[0]);
+    ctx.player.update(|p| {
+        p.is_personal_fm = false;
+        p.playlist_source = source;
+        prepare_list(p, ids, start);
+    });
+    play_current_from_list(ctx);
+}
+
+/// Play the track at the current active queue position (fetching details if needed).
+fn play_current_from_list(ctx: &AppCtx) {
+    let state = ctx.player.get_untracked();
+    let list = state.active_list().to_vec();
+    let idx = state.active_index();
+    let Some(&id) = list.get(idx) else {
+        return;
+    };
+    let existing = state.current.clone().filter(|t| t.id == id);
+    if let Some(track) = existing {
+        start_track(ctx, track, true);
+        return;
+    }
+    let ctx2 = ctx.clone();
+    spawn_local(async move {
+        match api::fetch_songs_detail(&[id]).await {
+            Ok(mut tracks) if !tracks.is_empty() => {
+                let track = tracks.remove(0);
+                let still_same = {
+                    let p = ctx2.player.get_untracked();
+                    p.active_list().get(p.active_index()).copied() == Some(id)
+                };
+                if still_same {
+                    start_track(&ctx2, track, true);
+                }
+            }
+            Ok(_) => ctx2.toast("歌曲不存在"),
+            Err(e) => ctx2.toast(format!("获取歌曲详情失败：{e}")),
+        }
+    });
+}
+
+pub fn play_playlist(ctx: &AppCtx, id: i64, track_id: Option<i64>, liked_path: bool) {
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        match api::fetch_playlist(id).await {
+            Ok(playlist) => {
+                let ids: Vec<i64> = if !playlist.track_ids.is_empty() {
+                    playlist.track_ids.iter().map(|t| t.id).collect()
+                } else {
+                    playlist.tracks.iter().map(|t| t.id).collect()
+                };
+                let source = PlaylistSource {
+                    kind: "playlist".to_string(),
+                    id: playlist.id,
+                    path: if liked_path {
+                        "/library/liked-songs".to_string()
+                    } else {
+                        format!("/playlist/{}", playlist.id)
+                    },
+                };
+                if let Some(tid) = track_id {
+                    if !ids.contains(&tid) {
+                        play_tracks(&ctx, playlist.tracks.clone(), 0, source);
+                        return;
+                    }
+                    play_ids(&ctx, ids, Some(tid), source);
+                } else {
+                    play_ids(&ctx, ids, None, source);
+                }
+            }
+            Err(e) => ctx.toast(format!("播放歌单失败：{e}")),
+        }
+    });
+}
+
+pub fn play_album(ctx: &AppCtx, id: i64, track_id: Option<i64>) {
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        match api::fetch_album(id).await {
+            Ok(album) => {
+                let ids: Vec<i64> = album.songs.iter().map(|t| t.id).collect();
+                let source = PlaylistSource {
+                    kind: "album".to_string(),
+                    id: album.id,
+                    path: format!("/album/{}", album.id),
+                };
+                if let Some(tid) = track_id {
+                    play_ids(&ctx, ids, Some(tid), source);
+                } else {
+                    play_ids(&ctx, ids, None, source);
+                }
+            }
+            Err(e) => ctx.toast(format!("播放专辑失败：{e}")),
+        }
+    });
+}
+
+pub fn play_artist(ctx: &AppCtx, id: i64, track_id: Option<i64>) {
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        match api::fetch_artist(id).await {
+            Ok((artist, songs)) => {
+                let ids: Vec<i64> = songs.iter().map(|t| t.id).collect();
+                let source = PlaylistSource {
+                    kind: "artist".to_string(),
+                    id: artist.id,
+                    path: format!("/artist/{}", artist.id),
+                };
+                if let Some(tid) = track_id {
+                    play_ids(&ctx, ids, Some(tid), source);
+                } else {
+                    play_ids(&ctx, ids, None, source);
+                }
+            }
+            Err(e) => ctx.toast(format!("播放歌手歌曲失败：{e}")),
+        }
+    });
+}
+
+pub fn play_daily(ctx: &AppCtx) {
+    let tracks = ctx.daily_tracks.get_untracked();
+    if tracks.is_empty() {
+        let ctx2 = ctx.clone();
+        spawn_local(async move {
+            if let Ok(list) = api::fetch_daily_songs().await {
+                ctx2.daily_tracks.set(list.clone());
+                play_tracks(
+                    &ctx2,
+                    list,
+                    0,
+                    PlaylistSource {
+                        kind: "url".to_string(),
+                        id: 0,
+                        path: "/daily/songs".to_string(),
+                    },
+                );
+            }
+        });
+        return;
+    }
+    play_tracks(
+        ctx,
+        tracks,
+        0,
+        PlaylistSource {
+            kind: "url".to_string(),
+            id: 0,
+            path: "/daily/songs".to_string(),
+        },
+    );
+}
+
+pub fn play_cloud(ctx: &AppCtx, items: Vec<CloudTrack>) {
+    let tracks: Vec<Track> = items
+        .into_iter()
+        .filter_map(|c| {
+            c.simple_song.map(|mut t| {
+                if t.id == 0 {
+                    t.id = c.song_id;
+                }
+                t
+            })
+        })
+        .collect();
+    if tracks.is_empty() {
+        ctx.toast("云盘暂无歌曲");
+        return;
+    }
+    play_tracks(
+        ctx,
+        tracks,
+        0,
+        PlaylistSource {
+            kind: "cloudDisk".to_string(),
+            id: -8,
+            path: "/library".to_string(),
+        },
+    );
+}
+
+pub fn play_intelligence_list(ctx: &AppCtx, playlist_id: i64) {
+    if !ctx.is_account_logged_in() {
+        ctx.toast("此操作需要登录网易云帐号");
+        return;
+    }
+    let ctx = ctx.clone();
+    spawn_local(async move {
+        match api::fetch_playlist(playlist_id).await {
+            Ok(playlist) => {
+                let ids: Vec<i64> = playlist.track_ids.iter().map(|t| t.id).collect();
+                if ids.is_empty() {
+                    ctx.toast("歌单为空");
+                    return;
+                }
+                let pick = ids[(js_sys::Math::random() * ids.len() as f64) as usize % ids.len()];
+                let result = api::api(
+                    "/playmode/intelligence/list",
+                    &[("id", pick.to_string()), ("pid", playlist_id.to_string())],
+                )
+                .await;
+                if let Ok(v) = result {
+                    let list = v
+                        .get("data")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+                    if let Ok(tracks) = serde_json::from_value::<Vec<Track>>(list) {
+                        if let Some(first) = tracks.first() {
+                            let start = first.id;
+                            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+                            play_ids(
+                                &ctx,
+                                ids,
+                                Some(start),
+                                PlaylistSource {
+                                    kind: "playlist".to_string(),
+                                    id: playlist_id,
+                                    path: format!("/playlist/{playlist_id}"),
+                                },
+                            );
+                            return;
+                        }
+                    }
+                }
+                ctx.toast("获取心动模式失败");
+            }
+            Err(e) => ctx.toast(format!("获取歌单失败：{e}")),
+        }
+    });
+}
+
+fn replay_current(ctx: &AppCtx) {
+    if let Some(a) = audio() {
+        a.set_current_time(0.0);
+    }
+    ctx.player.update(|p| p.time = 0.0);
+    resume(ctx);
+}
+
+fn stop_playback(ctx: &AppCtx) {
+    if let Some(a) = audio() {
+        let _ = a.pause();
+    }
+    ctx.player.update(|p| {
+        p.playing = false;
+        p.loading = false;
+    });
+}
+
+pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
+    let state = ctx.player.get_untracked();
+    if state.is_personal_fm {
+        play_next_fm(ctx);
+        return;
+    }
+    if !state.play_next_list.is_empty() {
+        let mut next_id = 0;
+        ctx.player.update(|p| {
+            if !p.play_next_list.is_empty() {
+                next_id = p.play_next_list.remove(0);
+            }
+        });
+        if next_id != 0 {
+            let ctx2 = ctx.clone();
+            spawn_local(async move {
+                match api::fetch_songs_detail(&[next_id]).await {
+                    Ok(mut tracks) if !tracks.is_empty() => {
+                        start_track(&ctx2, tracks.remove(0), true);
+                    }
+                    _ => ctx2.toast("无法播放队列中的歌曲"),
+                }
+            });
+            return;
+        }
+    }
+    if state.repeat_mode == RepeatMode::One && !user_initiated {
+        replay_current(ctx);
+        return;
+    }
+    let list = state.active_list().to_vec();
+    if list.is_empty() {
+        return;
+    }
+    let current = state.active_index();
+    let next: isize = if state.reversed {
+        current as isize - 1
+    } else {
+        current as isize + 1
+    };
+    let next_idx = if next < 0 {
+        if state.repeat_mode == RepeatMode::On {
+            Some(list.len() - 1)
+        } else {
+            None
+        }
+    } else if next as usize >= list.len() {
+        if state.repeat_mode == RepeatMode::On {
+            Some(0)
+        } else {
+            None
+        }
+    } else {
+        Some(next as usize)
+    };
+    let Some(next_idx) = next_idx else {
+        stop_playback(ctx);
+        return;
+    };
+    let next_id = list[next_idx];
+    ctx.player.update(|p| {
+        p.set_active_index(next_idx);
+        if !p.shuffle {
+            p.index = next_idx;
+        } else if let Some(pos) = p.list.iter().position(|id| *id == next_id) {
+            p.index = pos;
+        }
+    });
+    play_current_from_list(ctx);
+}
+
+pub fn play_prev(ctx: &AppCtx) {
+    let state = ctx.player.get_untracked();
+    if state.is_personal_fm {
+        return;
+    }
+    if let Some(a) = audio() {
+        if a.current_time() > 3.0 {
+            a.set_current_time(0.0);
+            ctx.player.update(|p| p.time = 0.0);
+            return;
+        }
+    }
+    let list = state.active_list().to_vec();
+    if list.is_empty() {
+        return;
+    }
+    let current = state.active_index();
+    let prev: isize = if state.reversed {
+        current as isize + 1
+    } else {
+        current as isize - 1
+    };
+    let prev_idx = if prev < 0 {
+        if state.repeat_mode == RepeatMode::On {
+            Some(list.len() - 1)
+        } else {
+            None
+        }
+    } else if prev as usize >= list.len() {
+        if state.repeat_mode == RepeatMode::On {
+            Some(0)
+        } else {
+            None
+        }
+    } else {
+        Some(prev as usize)
+    };
+    let Some(prev_idx) = prev_idx else {
+        return;
+    };
+    let prev_id = list[prev_idx];
+    ctx.player.update(|p| {
+        p.set_active_index(prev_idx);
+        if !p.shuffle {
+            p.index = prev_idx;
+        } else if let Some(pos) = p.list.iter().position(|id| *id == prev_id) {
+            p.index = pos;
+        }
+    });
+    play_current_from_list(ctx);
+}
+
+/// Play an item from the "play next" list (or fall back to the current queue).
+pub fn play_queued_track(ctx: &AppCtx, id: i64) {
+    let state = ctx.player.get_untracked();
+    if state.play_next_list.contains(&id) {
+        ctx.player.update(|p| {
+            if let Some(pos) = p.play_next_list.iter().position(|x| *x == id) {
+                p.play_next_list.remove(pos);
+            }
+            p.is_personal_fm = false;
+        });
+        let ctx2 = ctx.clone();
+        spawn_local(async move {
+            match api::fetch_songs_detail(&[id]).await {
+                Ok(mut tracks) if !tracks.is_empty() => {
+                    start_track(&ctx2, tracks.remove(0), true);
+                }
+                _ => ctx2.toast("无法播放队列中的歌曲"),
+            }
+        });
+    } else {
+        play_from_queue_by_id(ctx, id);
+    }
+}
+
+/// Play an ID from the current queue without replacing the queue (Next page).
+pub fn play_from_queue_by_id(ctx: &AppCtx, id: i64) {
+    let state = ctx.player.get_untracked();
+    let list = state.active_list().to_vec();
+    let Some(pos) = list.iter().position(|x| *x == id) else {
+        // The track is not part of the active queue: fetch and play standalone.
+        play_ids(
+            ctx,
+            vec![id],
+            Some(id),
+            PlaylistSource {
+                kind: "artist".to_string(),
+                id: 0,
+                path: String::new(),
+            },
+        );
+        return;
+    };
+    ctx.player.update(|p| {
+        p.set_active_index(pos);
+        if !p.shuffle {
+            p.index = pos;
+        } else if let Some(orig) = p.list.iter().position(|x| *x == id) {
+            p.index = orig;
+        }
+    });
+    play_current_from_list(ctx);
 }
 
 pub fn pause(ctx: &AppCtx) {
@@ -255,27 +846,37 @@ pub fn pause(ctx: &AppCtx) {
     }
     ctx.player.update(|p| p.playing = false);
     if let Some(track) = ctx.player.get_untracked().current {
-        update_media_session(&track, false);
+        update_media_session(ctx, &track, false);
     }
 }
 
 pub fn resume(ctx: &AppCtx) {
-    if let Some(a) = audio() {
-        let _ = a.set_volume(ctx.settings.get_untracked().volume);
-        match a.play() {
-            Ok(promise) => {
-                let ctx = ctx.clone();
-                spawn_local(async move {
-                    if JsFuture::from(promise).await.is_ok() {
-                        ctx.player.update(|p| p.playing = true);
-                        if let Some(track) = ctx.player.get_untracked().current {
-                            update_media_session(&track, true);
-                        }
-                    }
-                });
-            }
-            Err(_) => ctx.toast("播放失败"),
+    let Some(a) = audio() else {
+        return;
+    };
+    if a.src().is_empty() {
+        if let Some(track) = ctx.player.get_untracked().current {
+            start_track(ctx, track, true);
         }
+        return;
+    }
+    let _ = a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
+    match a.play() {
+        Ok(promise) => {
+            let ctx = ctx.clone();
+            spawn_local(async move {
+                if JsFuture::from(promise).await.is_ok() {
+                    ctx.player.update(|p| {
+                        p.playing = true;
+                        p.enabled = true;
+                    });
+                    if let Some(track) = ctx.player.get_untracked().current {
+                        update_media_session(&ctx, &track, true);
+                    }
+                }
+            });
+        }
+        Err(_) => ctx.toast("播放失败"),
     }
 }
 
@@ -289,70 +890,6 @@ pub fn toggle_play(ctx: &AppCtx) {
     } else {
         resume(ctx);
     }
-}
-
-pub fn play_next(ctx: &AppCtx, user_initiated: bool) {
-    let state = ctx.player.get_untracked();
-    let len = state.queue.len();
-    if len == 0 {
-        return;
-    }
-    if state.mode == PlayMode::Single && !user_initiated {
-        if let Some(a) = audio() {
-            a.set_current_time(0.0);
-            resume(ctx);
-        }
-        return;
-    }
-    let next = match state.mode {
-        PlayMode::Shuffle => {
-            if len <= 1 {
-                0
-            } else {
-                let mut candidate = (js_sys::Math::random() * len as f64) as usize % len;
-                if candidate == state.index {
-                    candidate = (candidate + 1) % len;
-                }
-                candidate
-            }
-        }
-        PlayMode::Loop => (state.index + 1) % len,
-        PlayMode::Single | PlayMode::Order => {
-            if state.index + 1 < len {
-                state.index + 1
-            } else {
-                if user_initiated {
-                    return;
-                }
-                // End of queue: stop unless looping.
-                if let Some(a) = audio() {
-                    let _ = a.pause();
-                }
-                ctx.player.update(|p| p.playing = false);
-                return;
-            }
-        }
-    };
-    play_track(ctx, state.queue, next);
-}
-
-pub fn play_prev(ctx: &AppCtx) {
-    let state = ctx.player.get_untracked();
-    if state.queue.is_empty() {
-        return;
-    }
-    if let Some(a) = audio() {
-        if a.current_time() > 3.0 {
-            a.set_current_time(0.0);
-            return;
-        }
-    }
-    let prev = if state.index == 0 {
-        state.queue.len() - 1
-    } else {
-        state.index - 1
-    };
-    play_track(ctx, state.queue, prev);
 }
 
 pub fn seek(ctx: &AppCtx, seconds: f64) {
@@ -372,110 +909,257 @@ pub fn set_volume(ctx: &AppCtx, volume: f64) {
     ctx.player.update(|p| {
         p.volume = v;
         p.muted = false;
-    });
-    ctx.settings.update(|s| {
-        s.volume = v;
-        s.save();
+        if v > 0.0 {
+            p.volume_before_mute = v;
+        }
     });
 }
 
 pub fn toggle_mute(ctx: &AppCtx) {
     let state = ctx.player.get_untracked();
-    let muted = !state.muted;
+    let new_volume = if state.volume == 0.0 {
+        if state.volume_before_mute > 0.0 {
+            state.volume_before_mute
+        } else {
+            0.8
+        }
+    } else {
+        0.0
+    };
     if let Some(a) = audio() {
-        a.set_muted(muted);
+        a.set_volume(new_volume);
     }
-    ctx.player.update(|p| p.muted = muted);
+    ctx.player.update(|p| {
+        if new_volume == 0.0 && p.volume > 0.0 {
+            p.volume_before_mute = p.volume;
+        }
+        p.volume = new_volume;
+        p.muted = new_volume == 0.0;
+    });
 }
 
-pub fn cycle_mode(ctx: &AppCtx) {
-    let next = ctx.player.get_untracked().mode.next();
-    ctx.player.update(|p| p.mode = next);
-    save_player_state(ctx);
-    ctx.toast(format!("播放模式：{}", next.label()));
+pub fn cycle_repeat(ctx: &AppCtx) {
+    let next = ctx.player.get_untracked().repeat_mode.next();
+    ctx.player.update(|p| p.repeat_mode = next);
+    ctx.toast(next.label());
 }
 
-pub fn toggle_queue(ctx: &AppCtx) {
-    ctx.player.update(|p| p.show_queue = !p.show_queue);
+pub fn switch_shuffle(ctx: &AppCtx) {
+    ctx.player.update(|p| {
+        p.shuffle = !p.shuffle;
+        if p.shuffle {
+            let current_id = p
+                .current
+                .as_ref()
+                .map(|t| t.id)
+                .or_else(|| p.list.get(p.index).copied())
+                .unwrap_or(0);
+            let mut rest: Vec<i64> = p
+                .list
+                .iter()
+                .copied()
+                .filter(|id| *id != current_id)
+                .collect();
+            shuffle_vec(&mut rest);
+            if current_id != 0 {
+                p.shuffled_list = Vec::with_capacity(p.list.len());
+                p.shuffled_list.push(current_id);
+                p.shuffled_list.extend(rest);
+                p.shuffled_index = 0;
+            } else {
+                p.shuffled_list = rest;
+                p.shuffled_index = 0;
+            }
+        } else {
+            let current_id = p.current.as_ref().map(|t| t.id).unwrap_or(0);
+            if let Some(pos) = p.list.iter().position(|id| *id == current_id) {
+                p.index = pos;
+            }
+            p.shuffled_list.clear();
+            p.shuffled_index = 0;
+        }
+    });
 }
 
-pub fn toggle_lyrics(ctx: &AppCtx) {
-    ctx.player.update(|p| p.show_lyrics = !p.show_lyrics);
+pub fn switch_reversed(ctx: &AppCtx) {
+    ctx.player.update(|p| p.reversed = !p.reversed);
 }
 
 pub fn toggle_like(ctx: &AppCtx, id: i64) {
+    if id == 0 {
+        return;
+    }
     let was_liked = ctx.is_liked(id);
-    ctx.liked.update(|list| {
+    ctx.liked.update(|l| {
         if was_liked {
-            list.retain(|x| *x != id);
+            l.song_ids.retain(|x| *x != id);
         } else {
-            list.push(id);
+            l.song_ids.push(id);
         }
     });
     let ctx2 = ctx.clone();
     spawn_local(async move {
         if let Err(e) = api::like_song(id, !was_liked).await {
-            ctx2.liked.update(|list| {
+            ctx2.liked.update(|l| {
                 if was_liked {
-                    list.push(id);
+                    l.song_ids.push(id);
                 } else {
-                    list.retain(|x| *x != id);
+                    l.song_ids.retain(|x| *x != id);
                 }
             });
             ctx2.toast(format!("操作失败：{e}"));
         } else {
             ctx2.toast(if was_liked {
-                "已取消喜欢"
+                "已从喜欢的音乐中删除"
             } else {
                 "已添加到我喜欢的音乐"
             });
+            ctx2.reload_bump.update(|n| *n += 1);
         }
     });
 }
 
-/// Fetch `/personal_fm` and start playing it.
-pub fn play_personal_fm(ctx: &AppCtx) {
+fn ensure_fm_tracks(ctx: &AppCtx) {
     let ctx = ctx.clone();
     spawn_local(async move {
-        match api::fetch_personal_fm().await {
-            Ok(tracks) if !tracks.is_empty() => {
-                ctx.toast("私人 FM 开始播放");
-                play_track(&ctx, tracks, 0);
-            }
-            Ok(_) => ctx.toast("私人 FM 暂无歌曲"),
-            Err(e) => ctx.toast(format!("获取私人 FM 失败：{e}")),
+        if FM_LOADING.with(|f| f.get()) {
+            return;
         }
-    });
-}
-
-pub fn restore_player(ctx: &AppCtx) {
-    if let Some(raw) = util::storage_get("neoypm.player") {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let current: Option<Track> = value
-                .get("current")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok());
-            let queue: Vec<Track> = value
-                .get("queue")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let mode: PlayMode = value
-                .get("mode")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            if current.is_some() {
-                ctx.player.update(|p| {
-                    p.current = current;
-                    p.queue = queue;
-                    p.index = index;
-                    p.mode = mode;
+        FM_LOADING.with(|f| f.set(true));
+        if let Ok(tracks) = api::fetch_personal_fm().await {
+            if !tracks.is_empty() {
+                ctx.personal_fm.update(|list| {
+                    for t in tracks {
+                        if !list.iter().any(|x| x.id == t.id) {
+                            list.push(t);
+                        }
+                    }
                 });
             }
         }
+        FM_LOADING.with(|f| f.set(false));
+    });
+}
+
+/// Start (or toggle) personal FM using the FMCard's current track.
+pub fn play_personal_fm(ctx: &AppCtx) {
+    if ctx.personal_fm.get_untracked().is_empty() {
+        let ctx2 = ctx.clone();
+        spawn_local(async move {
+            ensure_fm_tracks(&ctx2);
+            TimeoutFuture::new(250).await;
+            if !ctx2.personal_fm.get_untracked().is_empty() {
+                play_personal_fm(&ctx2);
+            } else {
+                ctx2.toast("获取私人 FM 失败");
+            }
+        });
+        return;
     }
+    let state = ctx.player.get_untracked();
+    let fm_track = ctx.personal_fm.get_untracked()[0].clone();
+    if state.is_personal_fm && state.current.as_ref().map(|t| t.id) == Some(fm_track.id) {
+        toggle_play(ctx);
+        return;
+    }
+    ctx.player.update(|p| {
+        p.is_personal_fm = true;
+        p.playlist_source = PlaylistSource::default();
+        p.repeat_mode = RepeatMode::Off;
+    });
+    start_track(ctx, fm_track, true);
+}
+
+pub fn play_next_fm(ctx: &AppCtx) {
+    let tracks = ctx.personal_fm.get_untracked();
+    let ctx = ctx.clone();
+    if tracks.len() < 2 {
+        ensure_fm_tracks(&ctx);
+        let ctx2 = ctx.clone();
+        spawn_local(async move {
+            TimeoutFuture::new(350).await;
+            if let Ok(mut fresh) = api::fetch_personal_fm().await {
+                if !fresh.is_empty() {
+                    ctx2.personal_fm.set(fresh);
+                    if let Some(first) = ctx2.personal_fm.get_untracked().first().cloned() {
+                        ctx2.player.update(|p| p.is_personal_fm = true);
+                        start_track(&ctx2, first, true);
+                    }
+                }
+            }
+        });
+        return;
+    }
+    let next = tracks[1].clone();
+    let short_id = next.id;
+    ctx.personal_fm.update(|list| {
+        if !list.is_empty() {
+            list.remove(0);
+        }
+    });
+    // If the same track is still queued next, avoid infinite loop.
+    let still_same = ctx.player.get_untracked().current.as_ref().map(|t| t.id) == Some(short_id);
+    if !still_same {
+        ctx.player.update(|p| p.is_personal_fm = true);
+        start_track(&ctx, next, true);
+    }
+    ensure_fm_tracks(&ctx);
+}
+
+pub fn move_to_fm_trash(ctx: &AppCtx) {
+    if let Some(track) = ctx.player.get_untracked().current {
+        let id = track.id;
+        let ctx2 = ctx.clone();
+        spawn_local(async move {
+            let _ = api::fm_trash(id).await;
+        });
+    }
+    play_next_fm(ctx);
+}
+
+pub fn add_to_play_next(ctx: &AppCtx, id: i64) {
+    if id != 0 {
+        ctx.player.update(|p| p.play_next_list.push(id));
+        ctx.toast("已添加到播放队列");
+    }
+}
+
+pub fn play_now(ctx: &AppCtx, track: Track) {
+    let state = ctx.player.get_untracked();
+    if state.current.is_none() && state.list.is_empty() {
+        play_tracks(
+            ctx,
+            vec![track],
+            0,
+            PlaylistSource {
+                kind: "artist".to_string(),
+                id: 0,
+                path: String::new(),
+            },
+        );
+        return;
+    }
+    ctx.player.update(|p| {
+        p.is_personal_fm = false;
+        p.play_next_list.push(track.id);
+    });
+    play_next(ctx, true);
+}
+
+pub fn remove_play_next(ctx: &AppCtx, index: usize) {
+    ctx.player.update(|p| {
+        if index < p.play_next_list.len() {
+            p.play_next_list.remove(index);
+        }
+    });
+}
+
+pub fn clear_play_next(ctx: &AppCtx) {
+    ctx.player.update(|p| p.play_next_list.clear());
+}
+
+pub fn toggle_latest_queue(ctx: &AppCtx) {
+    let _ = ctx;
 }
 
 /// Spawn the periodic progress sync loop.

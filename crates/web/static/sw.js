@@ -7,6 +7,7 @@ var SHELL = [
   '/neoypm_bg.wasm?v=__BUILD_VERSION__',
   '/manifest.webmanifest',
   '/icons/logo.png',
+  '/icons/favicon-32x32.png',
 ];
 
 self.addEventListener('install', function (event) {

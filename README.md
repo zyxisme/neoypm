@@ -6,6 +6,7 @@
 
 - **一个 musl 静态二进制**：内嵌 axum 服务端、网易云 API 和 Leptos/WASM 前端，运行时不需要 Node、Python 或任何动态库。
 - **同源融合**：API 统一挂载在 `/api/*`，与前端同源，无跨域问题。
+- **原版 UI 设计**：前端界面完整保留 YesPlayMusic v0.4.x 网易云版设计（顶部导航、封面网格、底部播放器、全屏歌词、发现/搜索/歌单/专辑/歌手/音乐库/登录/设置等），仅将实现重写为 Rust/Leptos。
 - **Chrome 99 目标**：JS 产物经 esbuild `--target=chrome99` 降级，WASM 只启用 Chrome 99 已支持的特性，并在真实 Chromium 99 中做过端到端冒烟测试。
 
 ## 特性
@@ -79,7 +80,7 @@ xtask/            构建编排：WASM → wasm-bindgen → wasm-opt → esbuild(
 
 - **加密**：与 Node 版 `util/crypto.js` 逐字节对齐，测试夹具直接来自 Node 侧生成结果（`crates/ncm-crypto/tests/fixtures/golden.json`）。
 - **传输**：默认 eapi，显式 weapi/linuxapi/api 均支持；保留 Node 版的特殊状态码映射、`Set-Cookie` 清洗、响应 `e_r` 解密等行为。
-- **前端**：全 Rust，无 npm 构建链；状态与缓存使用 localStorage（`neoypm.settings`、`neoypm.player`）。
+- **前端**：全 Rust，无 npm 构建链；状态与缓存使用与 YesPlayMusic 兼容的 localStorage（`settings`、`data`、`player`），同时兼容旧版 `neoypm.settings` / `neoypm.player`。
 
 API 支持情况见 [docs/api-support.md](docs/api-support.md)，部署说明见 [docs/deployment.md](docs/deployment.md)。
 

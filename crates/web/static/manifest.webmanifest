@@ -1,18 +1,18 @@
 {
-  "name": "NeoYPM",
-  "short_name": "NeoYPM",
-  "description": "高颜值的第三方网易云播放器（Rust 重写版）",
+  "name": "YesPlayMusic",
+  "short_name": "YesPlayMusic",
+  "description": "高颜值的第三方网易云播放器（NeoYPM Rust 重写版）",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#1c1c1e",
-  "theme_color": "#1c1c1e",
+  "background_color": "#ffffff",
+  "theme_color": "#335eea",
   "icons": [
     {
       "src": "/icons/logo.png",
-      "sizes": "any",
+      "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     }
   ]
 }

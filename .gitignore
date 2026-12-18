@@ -11,3 +11,6 @@ node_modules
 
 # harness state
 .rpi/
+
+# codegraph index
+.codegraph/

@@ -1,0 +1,514 @@
+use crate::api;
+use crate::components::Icon;
+use crate::store::AppCtx;
+use gloo_timers::future::TimeoutFuture;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::{use_navigate, use_query_map};
+use shared::UserProfile;
+
+#[component]
+pub fn LoginPage() -> impl IntoView {
+    let navigate = use_navigate();
+    let active_card = RwSignal::new(0u8);
+    let n1 = navigate.clone();
+    let n2 = navigate.clone();
+    view! {
+        <div class="login">
+            <div class="section-1">
+                <img src="/img/logos/yesplaymusic.png" alt="" />
+                <Icon name="x" />
+                <img src="/img/logos/netease-music.png" alt="" />
+            </div>
+            <div class="section-2">
+                <div
+                    class="card"
+                    on:mouseenter=move |_| active_card.set(1)
+                    on:mouseleave=move |_| active_card.set(0)
+                    on:click=move |_| n1("/login/account", Default::default())
+                >
+                    <div class="container" class:active=move || active_card.get() == 1>
+                        <div class="title-info">
+                            <div class="title">"登录网易云账号"</div>
+                            <div class="info">"可访问全部数据"</div>
+                        </div>
+                        <Icon name="arrow-right" />
+                    </div>
+                </div>
+                <div
+                    class="card"
+                    on:mouseenter=move |_| active_card.set(2)
+                    on:mouseleave=move |_| active_card.set(0)
+                    on:click=move |_| n2("/login/username", Default::default())
+                >
+                    <div class="container" class:active=move || active_card.get() == 2>
+                        <div class="title-info">
+                            <div class="title">"搜索网易云账号"</div>
+                            <div class="info">"只能读取账号公开数据"</div>
+                        </div>
+                        <Icon name="arrow-right" />
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn LoginAccountPage() -> impl IntoView {
+    let ctx = use_context::<AppCtx>().expect("AppCtx");
+    let navigate = use_navigate();
+    let query = use_query_map();
+    let initial_mode = query
+        .get_untracked()
+        .get("mode")
+        .filter(|m| matches!(m.as_str(), "phone" | "email" | "qrCode"))
+        .unwrap_or_else(|| "qrCode".to_string());
+    let mode = RwSignal::new(initial_mode);
+    let processing = RwSignal::new(false);
+    let country_code = RwSignal::new("+86".to_string());
+    let phone = RwSignal::new(String::new());
+    let email = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let input_focus = RwSignal::new(String::new());
+    let qr_image = RwSignal::new(String::new());
+    let qr_info = RwSignal::new("打开网易云音乐APP扫码登录".to_string());
+    let alive = RwSignal::new(true);
+    on_cleanup(move || alive.set(false));
+
+    // QR login flow.
+    {
+        let ctx = ctx.clone();
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            let fetch_qr = || async {
+                let mut last_err = String::new();
+                for _ in 0..3 {
+                    match api::qr_key().await {
+                        Ok(key) => match api::qr_create(&key).await {
+                            Ok((url, img)) => {
+                                if !img.is_empty() {
+                                    qr_image.set(img);
+                                }
+                                if url.is_empty() {
+                                    qr_info.set("二维码生成失败".to_string());
+                                }
+                                return Some(key);
+                            }
+                            Err(e) => last_err = e,
+                        },
+                        Err(e) => last_err = e,
+                    }
+                    TimeoutFuture::new(1200).await;
+                }
+                qr_info.set(format!("获取二维码失败：{last_err}"));
+                None
+            };
+
+            let mut key = fetch_qr().await.unwrap_or_default();
+            while alive.get_untracked() {
+                TimeoutFuture::new(1500).await;
+                if !alive.get_untracked() {
+                    break;
+                }
+                if mode.get_untracked() != "qrCode" {
+                    continue;
+                }
+                if key.is_empty() {
+                    key = fetch_qr().await.unwrap_or_default();
+                    continue;
+                }
+                match api::qr_check(&key).await {
+                    Ok(v) => {
+                        let code = api::code_of(&v);
+                        match code {
+                            800 => {
+                                qr_info.set("二维码已失效，请重新扫码".to_string());
+                                key = fetch_qr().await.unwrap_or_default();
+                            }
+                            802 => qr_info.set("扫描成功，请在手机上确认登录".to_string()),
+                            801 => qr_info.set("打开网易云音乐APP扫码登录".to_string()),
+                            803 => {
+                                api::sync_cookies_from_body(&v);
+                                qr_info.set("登录成功，请稍等...".to_string());
+                                ctx.toast("登录成功");
+                                ctx.account_ready.set(false);
+                                ctx.refresh_account();
+                                navigate("/library", Default::default());
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(e) => qr_info.set(format!("检查登录状态失败：{e}")),
+                }
+            }
+        });
+    }
+
+    let do_phone_login = {
+        let ctx = ctx.clone();
+        let navigate = navigate.clone();
+        move || {
+            if processing.get_untracked() {
+                return;
+            }
+            let cc = country_code.get_untracked();
+            let ph = phone.get_untracked();
+            let pw = password.get_untracked();
+            if cc.trim().is_empty() || ph.trim().is_empty() || pw.is_empty() {
+                ctx.toast("国家区号、手机号或密码不正确");
+                return;
+            }
+            processing.set(true);
+            let ctx2 = ctx.clone();
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                let cc_clean = cc.replace('+', "").replace(' ', "");
+                let ph_clean = ph.replace(' ', "");
+                match api::login_cellphone(&ph_clean, &pw, &cc_clean).await {
+                    Ok(_) => {
+                        processing.set(false);
+                        ctx2.toast("登录成功");
+                        ctx2.account_ready.set(false);
+                        ctx2.refresh_account();
+                        navigate("/library", Default::default());
+                    }
+                    Err(e) => {
+                        processing.set(false);
+                        ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));
+                    }
+                }
+            });
+        }
+    };
+
+    let do_email_login = {
+        let ctx = ctx.clone();
+        let navigate = navigate.clone();
+        move || {
+            if processing.get_untracked() {
+                return;
+            }
+            let em = email.get_untracked();
+            let pw = password.get_untracked();
+            if em.trim().is_empty() || pw.is_empty() || !em.contains('@') {
+                ctx.toast("邮箱或密码不正确");
+                return;
+            }
+            processing.set(true);
+            let ctx2 = ctx.clone();
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                let em_clean = em.replace(' ', "");
+                match api::login_email(&em_clean, &pw).await {
+                    Ok(_) => {
+                        processing.set(false);
+                        ctx2.toast("登录成功");
+                        ctx2.account_ready.set(false);
+                        ctx2.refresh_account();
+                        navigate("/library", Default::default());
+                    }
+                    Err(e) => {
+                        processing.set(false);
+                        ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));
+                    }
+                }
+            });
+        }
+    };
+
+    let phone_login_sv = StoredValue::new(do_phone_login);
+    let email_login_sv = StoredValue::new(do_email_login);
+    let do_login = move || match mode.get_untracked().as_str() {
+        "phone" => phone_login_sv.with_value(|f| f()),
+        "email" => email_login_sv.with_value(|f| f()),
+        _ => {}
+    };
+    let do_login_sv = StoredValue::new(do_login);
+
+    view! {
+        <div class="login">
+            <div class="login-container">
+                <div class="section-1">
+                    <img src="/img/logos/netease-music.png" alt="" />
+                </div>
+                <div class="title">"登录网易云账号"</div>
+                <div class="section-2">
+                    <Show when=move || mode.get() == "phone">
+                        <div class="input-box">
+                            <div class="container" class:active=move || {
+                                let f = input_focus.get();
+                                f == "phone" || f == "countryCode"
+                            }>
+                                <Icon name="mobile" />
+                                <div class="inputs">
+                                    <input
+                                        id="countryCode"
+                                        placeholder=move || if input_focus.get() == "countryCode" { "" } else { "国际区号" }
+                                        prop:value=country_code
+                                        on:input=move |ev| country_code.set(event_target_value(&ev))
+                                        on:focus=move |_| input_focus.set("countryCode".to_string())
+                                        on:blur=move |_| input_focus.set(String::new())
+                                    />
+                                    <input
+                                        id="phoneNumber"
+                                        placeholder=move || if input_focus.get() == "phone" { "" } else { "手机号" }
+                                        prop:value=phone
+                                        on:input=move |ev| phone.set(event_target_value(&ev))
+                                        on:focus=move |_| input_focus.set("phone".to_string())
+                                        on:blur=move |_| input_focus.set(String::new())
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    </Show>
+                    <Show when=move || mode.get() == "email">
+                        <div class="input-box">
+                            <div class="container" class:active=move || input_focus.get() == "email">
+                                <Icon name="mail" />
+                                <div class="inputs">
+                                    <input
+                                        id="email"
+                                        type="email"
+                                        placeholder=move || if input_focus.get() == "email" { "" } else { "邮箱" }
+                                        prop:value=email
+                                        on:input=move |ev| email.set(event_target_value(&ev))
+                                        on:focus=move |_| input_focus.set("email".to_string())
+                                        on:blur=move |_| input_focus.set(String::new())
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    </Show>
+                    <Show when=move || mode.get() != "qrCode">
+                        <div class="input-box">
+                            <div class="container" class:active=move || input_focus.get() == "password">
+                                <Icon name="lock" />
+                                <div class="inputs">
+                                    <input
+                                        id="password"
+                                        type="password"
+                                        placeholder=move || if input_focus.get() == "password" { "" } else { "密码" }
+                                        prop:value=password
+                                        on:input=move |ev| password.set(event_target_value(&ev))
+                                        on:focus=move |_| input_focus.set("password".to_string())
+                                        on:blur=move |_| input_focus.set(String::new())
+                                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                            if ev.key() == "Enter" {
+                                                do_login_sv.with_value(|f| f());
+                                            }
+                                        }
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    </Show>
+                    <Show when=move || mode.get() == "qrCode">
+                        <div>
+                            <Show when=move || !qr_image.with(|s| s.is_empty())>
+                                <div class="qr-code-container">
+                                    <img src=move || qr_image.get() loading="lazy" alt="登录二维码" />
+                                </div>
+                            </Show>
+                            <div class="qr-code-info">{move || qr_info.get()}</div>
+                        </div>
+                    </Show>
+                </div>
+                <Show when=move || mode.get() != "qrCode">
+                    <div class="confirm">
+                        <Show
+                            when=move || !processing.get()
+                            fallback=|| view! {
+                                <button class="loading" disabled=true>
+                                    <span></span><span></span><span></span>
+                                </button>
+                            }
+                        >
+                            <button on:click=move |_| {
+                                if mode.get_untracked() == "phone" {
+                                    phone_login_sv.with_value(|f| f());
+                                } else {
+                                    email_login_sv.with_value(|f| f());
+                                }
+                            }>"登录"</button>
+                        </Show>
+                    </div>
+                </Show>
+                <div class="other-login">
+                    <Show when=move || mode.get() != "email">
+                        <a on:click=move |_| mode.set("email".to_string())>"邮箱登录"</a>
+                    </Show>
+                    <Show when=move || mode.get() == "qrCode">
+                        <span>"|"</span>
+                    </Show>
+                    <Show when=move || mode.get() != "phone">
+                        <a on:click=move |_| mode.set("phone".to_string())>"手机号登录"</a>
+                    </Show>
+                    <Show when=move || mode.get() != "qrCode">
+                        <span>"|"</span>
+                    </Show>
+                    <Show when=move || mode.get() != "qrCode">
+                        <a on:click=move |_| mode.set("qrCode".to_string())>"二维码登录"</a>
+                    </Show>
+                </div>
+                <Show when=move || mode.get() != "qrCode">
+                    <div class="notice">
+                        "YesPlayMusic 承诺不会保存你的任何账号信息到云端。"<br />
+                        "你的密码会在本地进行 MD5 加密后再传输到网易云 API。"<br />
+                        "YesPlayMusic 并非网易官方站点，输入账号信息前请慎重考虑。你也可以前往 "
+                        <a href="https://github.com/qier222/YesPlayMusic" target="_blank" rel="noreferrer">
+                            "YesPlayMusic 的 GitHub 源代码仓库"
+                        </a>
+                        " 自行构建并使用自托管的网易云 API。"
+                    </div>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn LoginUsernamePage() -> impl IntoView {
+    let ctx = use_context::<AppCtx>().expect("AppCtx");
+    let navigate = use_navigate();
+    let keyword = RwSignal::new(String::new());
+    let results = RwSignal::new(Vec::<UserProfile>::new());
+    let active = RwSignal::new(None::<UserProfile>);
+    let ctx_search = ctx.clone();
+    let do_search = move || {
+        let kw = keyword.get_untracked();
+        if kw.trim().is_empty() {
+            return;
+        }
+        let ctx2 = ctx_search.clone();
+        spawn_local(async move {
+            match api::search_users(kw.trim(), 9).await {
+                Ok(list) => {
+                    active.set(list.first().cloned());
+                    results.set(list);
+                }
+                Err(e) => ctx2.toast(format!("搜索失败：{e}")),
+            }
+        });
+    };
+    let do_search_enter = do_search.clone();
+    let confirm = {
+        let ctx = ctx.clone();
+        let navigate = navigate.clone();
+        move |_| {
+            let Some(profile) = active.get_untracked() else {
+                return;
+            };
+            let uid = profile.user_id;
+            ctx.enter_username_mode(profile);
+            let ctx2 = ctx.clone();
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                if let Ok(list) = api::fetch_user_playlists(uid).await {
+                    if let Some(first) = list.first() {
+                        let liked_id = first.id;
+                        ctx2.liked.update(|l| {
+                            l.liked_playlist_id = liked_id;
+                            l.playlists = list;
+                        });
+                        ctx2.persist_data();
+                    }
+                }
+                navigate("/library", Default::default());
+            });
+        }
+    };
+
+    view! {
+        <div class="login username-login">
+            <div>
+                <div class="title">"用户名登录"</div>
+                <div class="section">
+                    <div class="search-box">
+                        <div class="container">
+                            <Icon name="search" />
+                            <div class="input">
+                                <input
+                                    placeholder="请输入你的网易云用户名"
+                                    prop:value=keyword
+                                    on:input=move |ev| keyword.set(event_target_value(&ev))
+                                    on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                        if ev.key() == "Enter" {
+                                            do_search_enter();
+                                        }
+                                    }
+                                />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="sestion">
+                    <div class="name">
+                        {move || if active.with(|a| a.is_some()) {
+                            "在列表中选中你的账号"
+                        } else {
+                            "按 Enter 搜索"
+                        }}
+                    </div>
+                    <div class="user-list">
+                        {move || results.get().into_iter().map(|user| {
+                            let id = user.user_id;
+                            let nickname = user.nickname.clone();
+                            let avatar = user.avatar(512);
+                            let is_active = active.with(|a| a.as_ref().map(|u| u.user_id) == Some(id));
+                            let user_for_click = user.clone();
+                            view! {
+                                <div
+                                    class="user"
+                                    class:active=is_active
+                                    on:click=move |_| active.set(Some(user_for_click.clone()))
+                                >
+                                    <img class="head" src=avatar loading="lazy" alt="" />
+                                    <div class="nickname">{nickname}</div>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                </div>
+                <Show when=move || active.with(|a| a.is_some())>
+                    <button class="button-two-tone blue" on:click=confirm.clone()>"确认"</button>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn LastfmCallbackPage() -> impl IntoView {
+    let message = RwSignal::new("连接失败，请重试或联系开发者（无Token）".to_string());
+    let done = RwSignal::new(true);
+    if let Some(window) = web_sys::window() {
+        if let Ok(search) = window.location().search() {
+            let trimmed = search.trim_start_matches('?');
+            let token = trimmed
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("token="))
+                .unwrap_or("");
+            if !token.is_empty() {
+                message.set("Last.fm 连接功能需要配置 API Key".to_string());
+                done.set(true);
+            }
+        }
+    }
+    view! {
+        <div class="lastfm-callback">
+            <div class="section-1">
+                <img src="/img/logos/yesplaymusic.png" alt="" />
+                <Icon name="x" />
+                <img src="/img/logos/lastfm.png" alt="" />
+            </div>
+            <div class="message">{move || message.get()}</div>
+            <Show when=move || done.get()>
+                <button on:click=move |_| {
+                    let _ = js_sys::eval("window.close()");
+                }>"完成"</button>
+            </Show>
+        </div>
+    }
+}

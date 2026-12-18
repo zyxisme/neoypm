@@ -1,18 +1,24 @@
 //! NeoYPM Rust frontend (Leptos 0.8 CSR + WASM, Chrome 99 target).
+//! UI design mirrors YesPlayMusic v0.4.x (NetEase Music edition).
 
 mod api;
 mod components;
+mod lyrics;
 mod pages;
 mod player;
 mod store;
 mod util;
 
-use components::{LyricsOverlay, PlayerBar, QueueDrawer, Sidebar, ToastHost};
+use components::{ContextMenuHost, ModalsHost, Navbar, PlayerBar, ToastHost};
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
+use leptos_router::hooks::use_location;
 use leptos_router::path;
+use lyrics::LyricsPage;
 use pages::*;
 use store::AppCtx;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn main() {
@@ -34,50 +40,103 @@ fn App() -> impl IntoView {
     player::spawn_ticker(ctx.clone());
     ctx.refresh_account();
 
+    // Apply theme whenever settings change.
     let ctx_theme = ctx.clone();
     Effect::new(move |_| {
-        let settings = ctx_theme.settings.get();
-        settings.apply_theme();
+        let _settings = ctx_theme.settings.get();
+        let s = ctx_theme.settings.get_untracked();
+        s.apply_theme();
     });
 
-    // Persist play mode / queue changes when they happen.
+    // Persist player state for restoring on reload.
     let ctx_persist = ctx.clone();
     Effect::new(move |_| {
-        let _ = ctx_persist.player.get();
-        let state = ctx_persist.player.get_untracked();
-        let value = serde_json::json!({
-            "current": state.current,
-            "queue": state.queue,
-            "index": state.index,
-            "mode": state.mode,
-        });
-        util::storage_set_json("neoypm.player", &value);
+        let state = ctx_persist.player.get();
+        if let Ok(value) = serde_json::to_value(&state) {
+            util::storage_set_json("player", &value);
+        }
     });
+
+    // Keyboard shortcut: Space toggles play/pause (unless typing in an input).
+    let ctx_keyboard = ctx.clone();
+    let key_closure =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            if ev.code() != "Space" {
+                return;
+            }
+            if let Some(target) = ev.target() {
+                if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                    let tag = el.tag_name();
+                    if tag == "INPUT" || tag == "TEXTAREA" || el.is_content_editable() {
+                        return;
+                    }
+                }
+            }
+            ev.prevent_default();
+            player::toggle_play(&ctx_keyboard);
+        });
+    if let Some(window) = web_sys::window() {
+        let _ = window
+            .add_event_listener_with_callback("keydown", key_closure.as_ref().unchecked_ref());
+    }
+    key_closure.forget();
 
     view! {
         <Router>
-            <div class="app">
-                <Sidebar />
-                <main class="main">
-                    <Routes fallback=NotFoundPage>
-                        <Route path=path!("/") view=HomePage />
-                        <Route path=path!("/explore") view=ExplorePage />
-                        <Route path=path!("/search") view=SearchPage />
-                        <Route path=path!("/playlist/:id") view=PlaylistPage />
-                        <Route path=path!("/album/:id") view=AlbumPage />
-                        <Route path=path!("/artist/:id") view=ArtistPage />
-                        <Route path=path!("/library") view=LibraryPage />
-                        <Route path=path!("/library/liked-songs") view=LikedSongsPage />
-                        <Route path=path!("/daily") view=DailyPage />
-                        <Route path=path!("/login") view=LoginPage />
-                        <Route path=path!("/settings") view=SettingsPage />
-                    </Routes>
-                </main>
-                <PlayerBar />
-                <QueueDrawer />
-                <LyricsOverlay />
-                <ToastHost />
-            </div>
+            <AppShell />
         </Router>
     }
 }
+
+#[component]
+fn AppShell() -> impl IntoView {
+    let ctx = use_context::<AppCtx>().expect("AppCtx");
+    let location = use_location();
+
+    // Scroll main content to top on navigation and close context menus.
+    Effect::new(move |_| {
+        let _path = location.pathname.get();
+        ctx.close_menu();
+        let _ = js_sys::eval("document.getElementById('main')?.scrollTo(0,0)");
+    });
+
+    view! {
+        <div id="app">
+            <Navbar />
+            <main id="main">
+                <Routes fallback=NotFoundPage>
+                    <Route path=path!("/") view=HomePage />
+                    <Route path=path!("/explore") view=ExplorePage />
+                    <Route path=path!("/search") view=SearchPage />
+                    <Route path=path!("/search/:keywords") view=SearchPage />
+                    <Route path=path!("/search/:keywords/:type") view=SearchTypePage />
+                    <Route path=path!("/playlist/:id") view=PlaylistPage />
+                    <Route path=path!("/album/:id") view=AlbumPage />
+                    <Route path=path!("/artist/:id") view=ArtistPage />
+                    <Route path=path!("/artist/:id/mv") view=ArtistMvPage />
+                    <Route path=path!("/mv/:id") view=MvPage />
+                    <Route path=path!("/next") view=NextPage />
+                    <Route path=path!("/new-album") view=NewAlbumPage />
+                    <Route path=path!("/library") view=LibraryPage />
+                    <Route path=path!("/library/liked-songs") view=LikedSongsPage />
+                    <Route path=path!("/daily") view=DailyPage />
+                    <Route path=path!("/daily/songs") view=DailyPage />
+                    <Route path=path!("/login") view=LoginPage />
+                    <Route path=path!("/login/account") view=LoginAccountPage />
+                    <Route path=path!("/login/username") view=LoginUsernamePage />
+                    <Route path=path!("/settings") view=SettingsPage />
+                    <Route path=path!("/lastfm/callback") view=LastfmCallbackPage />
+                </Routes>
+            </main>
+            <PlayerBar />
+            <LyricsPage />
+            <ToastHost />
+            <ContextMenuHost />
+            <ModalsHost />
+        </div>
+    }
+}
+
+// Keep JsValue import used by wasm-bindgen glue in some configurations.
+#[allow(dead_code)]
+fn _js_value_marker(_: JsValue) {}
