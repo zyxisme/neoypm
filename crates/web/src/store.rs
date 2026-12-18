@@ -966,10 +966,6 @@ impl AppCtx {
             && self.login_mode.get_untracked().as_deref() == Some("account")
     }
 
-    pub fn is_loose_logged_in(&self) -> bool {
-        self.user.get_untracked().is_some()
-    }
-
     pub fn is_vip(&self) -> bool {
         self.user
             .get_untracked()
@@ -1108,9 +1104,4 @@ fn load_persisted_data() -> (Option<UserProfile>, Option<String>, i64) {
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
     (user, login_mode, liked_playlist_id)
-}
-
-pub fn format_time(seconds: f64) -> String {
-    let total = seconds.max(0.0) as u64;
-    format!("{:02}:{:02}", total / 60, total % 60)
 }

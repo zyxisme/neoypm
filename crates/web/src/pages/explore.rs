@@ -1,5 +1,5 @@
 use crate::api;
-use crate::components::{CoverRow, ErrorView, Icon, RowItem};
+use crate::components::{CoverRow, Icon, RowItem};
 use crate::store::{AppCtx, playlist_categories};
 use leptos::prelude::*;
 use leptos::task::spawn_local;

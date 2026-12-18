@@ -1,7 +1,6 @@
 //! LocalStorage helpers and time/LRC utilities.
 
 use serde_json::Value;
-use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 
 pub fn storage_get(key: &str) -> Option<String> {
@@ -117,14 +116,6 @@ pub fn parse_lrc_lines(input: &str) -> Vec<LyricLine> {
     lines
 }
 
-/// Backwards-compatible helper returning `(time, content)` pairs.
-pub fn parse_lrc(input: &str) -> Vec<(f64, String)> {
-    parse_lrc_lines(input)
-        .into_iter()
-        .map(|l| (l.time, l.content))
-        .collect()
-}
-
 pub fn quality_br(quality: &str) -> &'static str {
     match quality {
         "standard" | "128000" => "128000",
@@ -155,31 +146,6 @@ pub fn format_date_ms(ms: i64) -> String {
     )
 }
 
-pub fn format_date_en(ms: i64) -> String {
-    let Some(date) = date_from_ms(ms) else {
-        return String::new();
-    };
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let month = MONTHS
-        .get(date.get_month() as usize)
-        .copied()
-        .unwrap_or("January");
-    format!("{month} {}, {}", date.get_date(), date.get_full_year())
-}
-
 pub fn year_from_ms(ms: i64) -> String {
     date_from_ms(ms)
         .map(|d| d.get_full_year().to_string())
@@ -207,51 +173,9 @@ pub async fn copy_to_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn current_path() -> String {
-    web_sys::window()
-        .and_then(|w| w.location().pathname().ok())
-        .unwrap_or_else(|| "/".to_string())
-}
-
-pub fn navigate_to(path: &str) {
-    if let Some(window) = web_sys::window() {
-        if let Ok(history) = window.history() {
-            let _ = history.push_state_with_url(&JsValue::NULL, "", Some(path));
-            let event = web_sys::Event::new("popstate").ok();
-            if let Some(event) = event {
-                let _ = window.dispatch_event(&event);
-            }
-        }
-    }
-}
-
 pub fn set_document_title(title: &str) {
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
         document.set_title(title);
-    }
-}
-
-/// Parse a style/duration string or number from NetEase MV payloads.
-pub fn value_to_i64(value: &Value) -> Option<i64> {
-    value
-        .as_i64()
-        .or_else(|| value.as_f64().map(|f| f as i64))
-        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-}
-
-pub fn event_target_mouse(ev: &web_sys::MouseEvent) -> (i32, i32) {
-    (ev.client_x(), ev.client_y())
-}
-
-pub fn focus_blur() {
-    if let Some(window) = web_sys::window() {
-        if let Some(document) = window.document() {
-            if let Some(el) = document.active_element() {
-                if let Some(input) = el.dyn_ref::<web_sys::HtmlInputElement>() {
-                    let _ = input.blur();
-                }
-            }
-        }
     }
 }
 

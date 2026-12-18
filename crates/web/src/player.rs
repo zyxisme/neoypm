@@ -7,7 +7,7 @@ use crate::{api, util};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{CloudTrack, Track};
+use shared::Track;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -405,12 +405,6 @@ pub fn play_tracks(ctx: &AppCtx, tracks: Vec<Track>, index: usize, source: Playl
     start_track(ctx, track, true);
 }
 
-pub fn play_track_on_list_by_id(ctx: &AppCtx, tracks: Vec<Track>, id: i64, source: PlaylistSource) {
-    if let Some(index) = tracks.iter().position(|t| t.id == id) {
-        play_tracks(ctx, tracks, index, source);
-    }
-}
-
 /// Play a raw list of track IDs (e.g. from playlist.trackIds) starting at `start_id`.
 pub fn play_ids(ctx: &AppCtx, ids: Vec<i64>, start_id: Option<i64>, source: PlaylistSource) {
     if ids.is_empty() {
@@ -564,34 +558,6 @@ pub fn play_daily(ctx: &AppCtx) {
             kind: "url".to_string(),
             id: 0,
             path: "/daily/songs".to_string(),
-        },
-    );
-}
-
-pub fn play_cloud(ctx: &AppCtx, items: Vec<CloudTrack>) {
-    let tracks: Vec<Track> = items
-        .into_iter()
-        .filter_map(|c| {
-            c.simple_song.map(|mut t| {
-                if t.id == 0 {
-                    t.id = c.song_id;
-                }
-                t
-            })
-        })
-        .collect();
-    if tracks.is_empty() {
-        ctx.toast("云盘暂无歌曲");
-        return;
-    }
-    play_tracks(
-        ctx,
-        tracks,
-        0,
-        PlaylistSource {
-            kind: "cloudDisk".to_string(),
-            id: -8,
-            path: "/library".to_string(),
         },
     );
 }
@@ -1078,7 +1044,7 @@ pub fn play_next_fm(ctx: &AppCtx) {
         let ctx2 = ctx.clone();
         spawn_local(async move {
             TimeoutFuture::new(350).await;
-            if let Ok(mut fresh) = api::fetch_personal_fm().await {
+            if let Ok(fresh) = api::fetch_personal_fm().await {
                 if !fresh.is_empty() {
                     ctx2.personal_fm.set(fresh);
                     if let Some(first) = ctx2.personal_fm.get_untracked().first().cloned() {
@@ -1109,7 +1075,6 @@ pub fn play_next_fm(ctx: &AppCtx) {
 pub fn move_to_fm_trash(ctx: &AppCtx) {
     if let Some(track) = ctx.player.get_untracked().current {
         let id = track.id;
-        let ctx2 = ctx.clone();
         spawn_local(async move {
             let _ = api::fm_trash(id).await;
         });
@@ -1156,10 +1121,6 @@ pub fn remove_play_next(ctx: &AppCtx, index: usize) {
 
 pub fn clear_play_next(ctx: &AppCtx) {
     ctx.player.update(|p| p.play_next_list.clear());
-}
-
-pub fn toggle_latest_queue(ctx: &AppCtx) {
-    let _ = ctx;
 }
 
 /// Spawn the periodic progress sync loop.

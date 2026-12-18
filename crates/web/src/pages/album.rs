@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use shared::{Album, Track};
+use shared::Track;
 use std::collections::BTreeMap;
 
 #[component]

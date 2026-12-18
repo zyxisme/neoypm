@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
-use shared::{Playlist, Track, format_count};
+use shared::{Playlist, Track};
 
 #[component]
 pub fn PlaylistPage() -> impl IntoView {
@@ -224,7 +224,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                         return view! { <PageLoading /> }.into_any();
                     };
                     let pid = pl.id;
-                    let pctx = ctx.clone();
                     let is_liked_page = liked;
                     let user_id = ctx.user.get().map(|u| u.user_id).unwrap_or(0);
                     let is_own = pl.creator_id() == user_id
@@ -237,7 +236,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                     let creator_name = pl.creator_name();
                     let creator_id = pl.creator_id();
                     let count = pl.count();
-                    let plays = pl.plays();
                     let desc = pl.description.clone().unwrap_or_default();
                     let desc_attr = desc.clone();
                     let update_time = pl.update_time.unwrap_or(0);
@@ -291,12 +289,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                             }
                         });
                     };
-                    let ctx_open_desc = ctx.clone();
-                    let ctx_search_click = ctx.clone();
-                    let ctx_search_focus = ctx.clone();
-                    let ctx_search_blur = ctx.clone();
-                    let ctx_search_input = ctx.clone();
-                    let _ = (ctx_open_desc, ctx_search_focus, ctx_search_blur, ctx_search_input);
 
                     let special = if is_liked_page { None } else { special_playlist(pid) };
                     let header = if is_liked_page {
@@ -355,7 +347,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                 }
                             });
                         };
-                        let open_special = open_menu_btn.clone();
                         let ctx_special_menu = ctx.clone();
                         let open_special_ev = move |ev: web_sys::MouseEvent| {
                             ev.stop_propagation();

@@ -217,8 +217,6 @@ pub fn LyricsPage() -> impl IntoView {
                     let is_fm = state.is_personal_fm;
 
                     let nav_title = navigate.clone();
-                    let nav_artist = navigate.clone();
-                    let nav_album = navigate.clone();
                     let ctx_play = ctx.clone();
                     let ctx_next = ctx.clone();
                     let ctx_repeat = ctx.clone();

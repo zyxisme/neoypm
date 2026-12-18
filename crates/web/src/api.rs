@@ -143,18 +143,6 @@ pub async fn fetch_account() -> Result<Option<UserProfile>, String> {
     Ok(Some(parse(profile)?))
 }
 
-pub async fn fetch_user_detail(uid: i64) -> Result<UserProfile, String> {
-    let value = api_ok(
-        "/user/detail",
-        &[
-            ("uid", uid.to_string()),
-            ("timestamp", now_ms().to_string()),
-        ],
-    )
-    .await?;
-    parse(value.get("profile").cloned().unwrap_or(Value::Null))
-}
-
 pub async fn logout() -> Result<(), String> {
     api("/logout", &[("timestamp", now_ms().to_string())]).await?;
     clear_cookie("MUSIC_U");
@@ -412,15 +400,6 @@ pub async fn fetch_new_albums(area: &str, limit: u32) -> Result<Vec<Album>, Stri
     parse(arr)
 }
 
-pub async fn fetch_new_songs(area: &str) -> Result<Vec<Track>, String> {
-    let v = api_ok("/top/song", &[("type", area.to_string())]).await?;
-    let arr = v
-        .get("data")
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
-    parse(arr)
-}
-
 pub async fn fetch_daily_songs() -> Result<Vec<Track>, String> {
     let v = api_ok("/recommend/songs", &[("timestamp", now_ms().to_string())]).await?;
     let data = v.get("data").cloned().unwrap_or(Value::Null);
@@ -582,11 +561,6 @@ pub async fn fetch_artist(id: i64) -> Result<(ArtistRef, Vec<Track>), String> {
     Ok((artist, songs))
 }
 
-pub async fn fetch_artist_detail(id: i64) -> Result<ArtistRef, String> {
-    let v = api_ok("/artist/detail", &[("id", id.to_string())]).await?;
-    parse(v.get("data").cloned().unwrap_or(Value::Null))
-}
-
 pub async fn fetch_artist_albums(id: i64, limit: u32) -> Result<Vec<Album>, String> {
     let v = api_ok(
         "/artist/album",
@@ -670,26 +644,6 @@ pub enum SearchKind {
 }
 
 impl SearchKind {
-    pub fn code(self) -> u32 {
-        match self {
-            Self::Tracks => 1,
-            Self::Albums => 10,
-            Self::Artists => 100,
-            Self::Playlists => 1000,
-            Self::MusicVideos => 1004,
-        }
-    }
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Artists => "artists",
-            Self::Playlists => "playlists",
-            Self::MusicVideos => "music-videos",
-        }
-    }
-
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
             "tracks" => Some(Self::Tracks),
@@ -1065,25 +1019,6 @@ pub async fn delete_cloud(id: i64) -> Result<(), String> {
     )
     .await?;
     Ok(())
-}
-
-pub async fn fetch_cloud_detail(ids: &[i64]) -> Result<Vec<Track>, String> {
-    let joined = ids
-        .iter()
-        .map(|i| i.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let v = api_ok(
-        "/user/cloud/detail",
-        &[("id", joined), ("timestamp", now_ms().to_string())],
-    )
-    .await?;
-    let arr = v
-        .get("data")
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
-    let items: Vec<CloudTrack> = parse(arr)?;
-    Ok(items.into_iter().filter_map(|c| c.simple_song).collect())
 }
 
 pub async fn fetch_play_history(uid: i64, week: bool) -> Result<Vec<PlayRecordItem>, String> {

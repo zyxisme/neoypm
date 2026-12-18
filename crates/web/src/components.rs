@@ -7,9 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate};
-use shared::{
-    Album, ArtistRef, Mv, Playlist, Track, format_count, format_duration, format_play_count,
-};
+use shared::{Album, ArtistRef, Mv, Playlist, Track, format_duration, format_play_count};
 
 // ---------------- primitives ----------------
 
@@ -35,11 +33,6 @@ pub fn Spinner() -> impl IntoView {
 #[component]
 pub fn ErrorView(message: String) -> impl IntoView {
     view! { <div class="error-box">{message}</div> }
-}
-
-#[component]
-pub fn EmptyView(message: String) -> impl IntoView {
-    view! { <div class="empty-view">{message}</div> }
 }
 
 #[component]
@@ -510,12 +503,10 @@ pub fn TrackList(
             );
             let track_id = track.id;
             let name = track.name.clone();
-            let name_title = track.name.clone();
             let explicit = track.explicit();
             let cover = track.cover_or_default(224);
             let album_id = track.album_id();
             let album_name = track.album_name();
-            let album_name_attr = album_name.clone();
             let duration = format_duration(track.duration_ms());
             let play_count = track.play_count;
             let artists = track.artist_refs().to_vec();

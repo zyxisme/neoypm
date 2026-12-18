@@ -159,11 +159,6 @@ pub fn ArtistPage() -> impl IntoView {
                     };
 
                     let popular: Vec<Track> = songs;
-                    let popular_visible = popular
-                        .iter()
-                        .take(if show_more_pop.get() { 24 } else { 12 })
-                        .cloned()
-                        .collect::<Vec<_>>();
 
                     let albums_list: Vec<Album> = albums_res
                         .get()

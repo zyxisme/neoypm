@@ -27,7 +27,9 @@ Electron 专属能力（全局快捷键、MPRIS、Touch Bar、Discord RPC、本�
 
 ## 快速开始
 
-### 构建（需要 Rust 1.100.1+、musl 交叉编译器、wasm-bindgen、wasm-opt、esbuild）
+### 构建
+
+需要 Rust 1.100.1+、musl 交叉编译器、wasm-bindgen、wasm-opt、esbuild：
 
 ```bash
 rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
@@ -43,6 +45,8 @@ cargo xtask dist
 ```
 
 然后打开 `http://localhost:3000`。
+
+开发构建细节、测试与架构说明见 [agent.md](agent.md)。
 
 ### 常用参数 / 环境变量
 
@@ -66,64 +70,11 @@ cargo xtask dist
 
 另外支持 `NETEASE_COOKIE` 环境变量作为兜底登录 Cookie；`RUST_LOG` 控制日志级别。
 
-## 架构
+## 文档
 
-```
-crates/
-├── ncm-crypto/   网易云请求/响应加密：weapi / eapi / linuxapi / api（含裸 RSA 模幂、AES-CBC/ECB、MD5、gzip）
-├── ncm-api/      HTTP 传输层（cookie/设备参数/状态码语义）+ 81 个 API 端点注册表
-├── shared/       前后端共享 serde 模型（Track/Playlist/Album/UserProfile/Lyric）
-├── web/          Leptos 0.8 CSR + WASM 前端（含静态资源与 PWA）
-└── server/       axum 服务端：/api 路由、SPA fallback、rust-embed 内嵌资产、CLI
-xtask/            构建编排：WASM → wasm-bindgen → wasm-opt → esbuild(chrome99) → musl 二进制
-```
-
-- **加密**：与 Node 版 `util/crypto.js` 逐字节对齐，测试夹具直接来自 Node 侧生成结果（`crates/ncm-crypto/tests/fixtures/golden.json`）。
-- **传输**：默认 eapi，显式 weapi/linuxapi/api 均支持；保留 Node 版的特殊状态码映射、`Set-Cookie` 清洗、响应 `e_r` 解密等行为。
-- **前端**：全 Rust，无 npm 构建链；状态与缓存使用与 YesPlayMusic 兼容的 localStorage（`settings`、`data`、`player`），同时兼容旧版 `neoypm.settings` / `neoypm.player`。
-
-API 支持情况见 [docs/api-support.md](docs/api-support.md)，部署说明见 [docs/deployment.md](docs/deployment.md)。
-
-## 发布（GitHub Actions 自动 Release）
-
-`.github/workflows/release.yml` 在推送 `v*` 标签时自动构建并发布 GitHub Release，也可以手动触发（Actions → Release → Run workflow）。
-
-```bash
-git tag -a v0.1.1 -m "NeoYPM v0.1.1"
-git push origin v0.1.1
-```
-
-流水线使用 GitHub 托管的多架构原生 runner：
-
-| 产物 | 目标 | Runner |
-|---|---|---|
-| `neoypm-linux-x86_64` | `x86_64-unknown-linux-musl`（静态） | `ubuntu-24.04` |
-| `neoypm-linux-arm64` | `aarch64-unknown-linux-musl`（静态） | `ubuntu-24.04-arm` |
-| `neoypm-windows-x86_64.exe` | `x86_64-pc-windows-msvc` | `windows-latest` |
-| `neoypm-windows-arm64.exe` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
-
-前端 WASM 只需在 Ubuntu 上构建一次（`cargo xtask web`），产物作为 artifact 传递给各平台，与 Rust 服务端一起编译进单文件。Release 附带 `SHA256SUMS.txt` 与自动生成的更新说明；Linux 产物在发布前会验证静态链接并运行 `scripts/smoke.sh`。
-
-## 测试与校验
-
-```bash
-cargo xtask check      # fmt + 单元/集成测试 + wasm 类型检查
-cargo test --workspace --exclude web
-scripts/smoke.sh       # 启动 musl 二进制检查 API/SPA/内嵌资源
-```
-
-### 真实 Chromium 99 冒烟测试
-
-```bash
-scripts/fetch-chrome99.sh          # 下载 Chromium 99 快照 (revision 961656)
-cd /tmp/e2e && npm i ws            # 仅测试脚本需要 ws
-CHROME_PATH=/tmp/chrome99/chrome-linux/chrome BASE_URL=http://127.0.0.1:3000 \
-  node scripts/chrome99-e2e.js
-```
-
-脚本会遍历首页、搜索、播放、歌词、探索、歌单、专辑、歌手、登录、设置、音乐库、每日推荐，检查 DOM 数据与 JS 异常，并输出截图。
-在较新内核的 Linux 上运行旧版 Chromium 时如遇到 PartitionAlloc 崩溃，可使用
-`setarch $(uname -m) -R` 关闭 ASLR（脚本已自动处理）。
+- [API 支持情况](docs/api-support.md)
+- [部署说明](docs/deployment.md)
+- [开发与 Agent 指南](agent.md)
 
 ## 许可证与致谢
 
