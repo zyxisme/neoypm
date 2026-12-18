@@ -88,11 +88,14 @@ fn build_web() -> Result<PathBuf> {
         "--enable-sign-ext",
         "--enable-mutable-globals",
         "--enable-nontrapping-float-to-int",
+        "--enable-reference-types",
+        "--enable-multivalue",
         wasm_out.to_str().unwrap(),
         "-o",
         wasm_opt.to_str().unwrap(),
     ]))?;
     std::fs::rename(&wasm_opt, &wasm_out)?;
+    verify_externref_table(&wasm_out)?;
 
     // Transpile generated JS glue to Chrome 99 syntax.
     let js_out = dist.join("neoypm.js");
@@ -148,6 +151,61 @@ fn build_web() -> Result<PathBuf> {
         dist.display()
     );
     Ok(dist)
+}
+
+/// Older binaryen builds (e.g. 108 shipped by Ubuntu 24.04) silently rewrite the
+/// `__wbindgen_externrefs` export to the funcref table when optimizing a module
+/// with multiple tables. Catch that at build time instead of shipping a WASM
+/// module whose JS glue fails with `WebAssembly.Table.set()` type errors.
+fn verify_externref_table(wasm: &Path) -> Result<()> {
+    let output = Command::new("wasm-opt")
+        .args(["--all-features", "--print"])
+        .arg(wasm)
+        .args(["-o", "/dev/null"])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "wasm-opt --print failed for {}: {}",
+            wasm.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let marker = "(export \"__wbindgen_externrefs\" (table ";
+    let export_line = text
+        .lines()
+        .find(|line| line.contains(marker))
+        .with_context(|| {
+            format!(
+                "{} does not export __wbindgen_externrefs table",
+                wasm.display()
+            )
+        })?;
+    let symbol = export_line
+        .split(marker)
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .with_context(|| {
+            format!(
+                "cannot parse __wbindgen_externrefs export in {}",
+                wasm.display()
+            )
+        })?;
+    let table_prefix = format!("(table {symbol} ");
+    let table_line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with(&table_prefix))
+        .with_context(|| format!("cannot find table {symbol} in {}", wasm.display()))?;
+    if !table_line.contains("externref") {
+        bail!(
+            "{}: exported __wbindgen_externrefs table is not externref: {}",
+            wasm.display(),
+            table_line.trim()
+        );
+    }
+    Ok(())
 }
 
 /// Deterministic content hash used for cache busting (FNV-1a 64-bit).

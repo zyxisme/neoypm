@@ -55,8 +55,13 @@ jobs:
       - name: Install wasm-opt and esbuild
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y binaryen
+          # Ubuntu 24.04 ships binaryen 108, which corrupts the externref table
+          # export when optimizing wasm-bindgen output. Pin a working release.
+          binaryen_version="120"
+          url="https://github.com/WebAssembly/binaryen/releases/download/version_${binaryen_version}/binaryen-version_${binaryen_version}-x86_64-linux.tar.gz"
+          curl -fsSL "$url" -o /tmp/binaryen.tar.gz
+          tar -xzf /tmp/binaryen.tar.gz -C /tmp
+          sudo install -m755 "/tmp/binaryen-version_${binaryen_version}/bin/wasm-opt" /usr/local/bin/wasm-opt
           npm install -g esbuild@0.25.5
           wasm-opt --version
           esbuild --version
