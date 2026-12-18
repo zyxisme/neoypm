@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+mod tls;
+
 #[derive(RustEmbed)]
 #[folder = "$CARGO_MANIFEST_DIR/../web/dist"]
 struct Assets;
@@ -41,6 +43,12 @@ struct Args {
     /// Skip fetching the anonymous token on startup
     #[arg(long, env = "NEOYPM_NO_BOOTSTRAP", action = clap::ArgAction::SetTrue)]
     no_bootstrap: bool,
+    /// TLS certificate chain file in PEM format (enables native HTTPS)
+    #[arg(long, env = "NEOYPM_TLS_CERT")]
+    tls_cert: Option<String>,
+    /// TLS private key file in PEM format (required with --tls-cert)
+    #[arg(long, env = "NEOYPM_TLS_KEY")]
+    tls_key: Option<String>,
 }
 
 #[derive(Clone)]
@@ -58,6 +66,14 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    let tls_config = match (&args.tls_cert, &args.tls_key) {
+        (Some(cert), Some(key)) => Some(tls::load_server_config(
+            std::path::Path::new(cert),
+            std::path::Path::new(key),
+        )?),
+        (None, None) => None,
+        _ => anyhow::bail!("--tls-cert 与 --tls-key 必须同时提供"),
+    };
     let client = ncm_api::NcmClient::new(&args.data_dir, args.allow_client_overrides)?;
     if args.allow_client_overrides {
         tracing::warn!("--allow-client-overrides 已启用：客户端可通过 domain/proxy 指定上游");
@@ -82,13 +98,27 @@ async fn main() -> anyhow::Result<()> {
 
     let addr: SocketAddr = format!("{}:{}", args.host, args.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("NeoYPM 已启动: http://{addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let scheme = if tls_config.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    tracing::info!("NeoYPM 已启动: {scheme}://{addr}");
+    if let Some(config) = tls_config {
+        let listener = tls::TlsListener::new(listener, config);
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+    } else {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+    }
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn build_router(state: AppState) -> Router {

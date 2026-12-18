@@ -19,6 +19,7 @@
 - 音乐库：我的歌单、喜欢的音乐、收藏专辑、关注歌手、音乐云盘
 - 每日推荐、私人 FM、红心歌曲
 - 深色/浅色主题、音质设置、PWA（manifest + service worker）
+- 原生 HTTPS：内置 rustls（无需 OpenSSL），支持 ALPN/HTTP/2
 - 兼容旧版 YesPlayMusic 的 `settings` localStorage 字段（外观 / 音质迁移）
 
 Electron 专属能力（全局快捷键、MPRIS、Touch Bar、Discord RPC、本地音乐等）未包含在 Web 版本中。
@@ -52,6 +53,15 @@ cargo xtask dist
 | `--allow-client-overrides` | `NEOYPM_ALLOW_CLIENT_OVERRIDES` | 关闭 | 允许客户端通过 query 指定 `domain`/`proxy`（有 SSRF/开放代理风险，默认禁止） |
 | `--dist-dir` | `NEOYPM_DIST_DIR` | 内嵌资源 | 开发时改为从磁盘读取前端产物 |
 | `--no-bootstrap` | `NEOYPM_NO_BOOTSTRAP` | 关闭 | 跳过启动时的匿名 token 注册 |
+| `--tls-cert` | `NEOYPM_TLS_CERT` | 无 | PEM 证书链文件路径；提供后启用原生 HTTPS |
+| `--tls-key` | `NEOYPM_TLS_KEY` | 无 | PEM 私钥文件路径（需与 `--tls-cert` 同时提供） |
+
+原生 HTTPS 示例：
+
+```bash
+./neoypm --port 3443 --tls-cert cert.pem --tls-key key.pem
+# 启动日志：NeoYPM 已启动: https://0.0.0.0:3443
+```
 
 另外支持 `NETEASE_COOKIE` 环境变量作为兜底登录 Cookie；`RUST_LOG` 控制日志级别。
 
