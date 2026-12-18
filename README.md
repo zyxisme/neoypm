@@ -35,7 +35,7 @@ cargo install --version 0.2.130 wasm-bindgen-cli   # 或下载官方预编译包
 cargo xtask dist
 ```
 
-产物位于 `target/x86_64-unknown-linux-musl/release/neoypm`，单文件静态链接，可直接运行：
+产物位于 `target/x86_64-unknown-linux-musl/release/neoypm`，单文件静态链接，可直接运行。版本号在编译时自动写入：优先使用 `NEOYPM_VERSION` 环境变量，否则取最近的 `v*` Git 标签（`git describe`），再退回 `Cargo.toml` 的 workspace 版本；`neoypm --version` 与 `/api/health` 均使用该版本。
 
 ```bash
 ./target/x86_64-unknown-linux-musl/release/neoypm --port 3000

@@ -20,6 +20,9 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.100.1"
+  # Baked into the binary by crates/server/build.rs so `--version` and
+  # `/api/health` match the released tag.
+  NEOYPM_VERSION: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   web:

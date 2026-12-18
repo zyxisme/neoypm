@@ -18,10 +18,13 @@ mod tls;
 #[folder = "$CARGO_MANIFEST_DIR/../web/dist"]
 struct Assets;
 
+/// Version embedded at compile time from NEOYPM_VERSION or the git tag.
+const VERSION: &str = env!("NEOYPM_VERSION");
+
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "neoypm",
-    version,
+    version = VERSION,
     about = "NeoYPM + NetEase Cloud Music API (Rust)"
 )]
 struct Args {
@@ -135,7 +138,7 @@ async fn health() -> impl IntoResponse {
     axum::Json(json!({
         "status": "ok",
         "service": "neoypm",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": VERSION,
         "endpoints": ncm_api::SUPPORTED_ROUTES.len(),
     }))
 }
