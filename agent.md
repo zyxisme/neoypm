@@ -105,3 +105,8 @@ git push origin v0.1.1
 - [API 支持情况](docs/api-support.md)
 - [部署说明](docs/deployment.md)
 - [用户 README](README.md)
+
+### 本地离线参考（已 gitignore，不提交）
+
+- `docs/reference/YesPlayMusic/`：上游 [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) `v0.4.11`（v0.4.x 最新标签）的源码副本，用于原版界面与交互对照。
+- `docs/reference/api-enhanced/`：由 `/root/api.tar.gz` 解压得到的 api-enhanced（NeteaseCloudMusicApi 增强版）源码及依赖，用于 API 行为对照。
