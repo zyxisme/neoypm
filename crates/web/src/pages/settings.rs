@@ -4,6 +4,7 @@ use crate::store::AppCtx;
 use crate::util;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 
 fn lastfm_name() -> Option<String> {
@@ -11,6 +12,108 @@ fn lastfm_name() -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let name = value.get("name").and_then(|v| v.as_str())?.to_string();
     if name.is_empty() { None } else { Some(name) }
+}
+
+/// Download summary for the settings page: size / count, in-flight progress
+/// and a link to the full download manager page.
+#[component]
+fn DownloadsPanel(ctx: AppCtx) -> impl IntoView {
+    let downloads = RwSignal::new(Vec::<crate::cache::SongMeta>::new());
+    let total_bytes = RwSignal::new(0u64);
+
+    // Reload whenever the download index changes (initial load + after each
+    // completed / removed download).
+    Effect::new({
+        let ctx = ctx.clone();
+        move |_| {
+            ctx.downloaded_ids.get();
+            spawn_local(async move {
+                match crate::cache::list_downloads().await {
+                    Ok(list) => {
+                        // Audio + lyrics + covers + artist avatars, as
+                        // actually held in IndexedDB.
+                        let usage = crate::cache::storage_usage().await.unwrap_or(0);
+                        total_bytes.set(if usage > 0 {
+                            usage
+                        } else {
+                            list.iter().map(|m| m.size).sum()
+                        });
+                        downloads.set(list);
+                    }
+                    Err(e) => ctx.toast(format!("读取下载列表失败：{e}")),
+                }
+            });
+        }
+    });
+
+    let clear_all = {
+        let ctx = ctx.clone();
+        move |_| {
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message("确定要删除所有已下载的歌曲吗？")
+                        .ok()
+                })
+                .unwrap_or(false);
+            if confirmed {
+                crate::downloads::clear_downloads(&ctx);
+            }
+        }
+    };
+
+    view! {
+        <div class="downloads-panel">
+            <div class="downloads-summary">
+                <span>
+                    {move || format!("已下载 {} 首 · {}", downloads.get().len(), crate::cache::human_bytes(total_bytes.get()))}
+                </span>
+                <span class="buttons">
+                    <Show when=move || !downloads.get().is_empty()>
+                        <A href="/downloads">"管理"</A>
+                        <button on:click=clear_all>"清空下载"</button>
+                    </Show>
+                </span>
+            </div>
+            <Show when=move || !ctx.download_tasks.get().is_empty()>
+                <div class="downloads-active">
+                    {move || ctx.download_tasks.get().into_iter().map(|task| {
+                        let failed = task.error.is_some();
+                        let name = task.name.clone();
+                        let artists = task.artists.clone();
+                        let error = task.error.clone().unwrap_or_default();
+                        let progress = task.progress;
+                        let song_id = task.song_id;
+                        let ctx_row = ctx.clone();
+                        view! {
+                            <div class="download-task" class:failed=failed>
+                                <div class="info">
+                                    <div class="name">{name}</div>
+                                    <div class="artist">
+                                        <Show when=move || failed fallback=move || view! { {artists.clone()} }>
+                                            <span class="error-text">{error.clone()}</span>
+                                        </Show>
+                                    </div>
+                                    <Show when=move || !failed>
+                                        <div class="bar"><div class="fill" style=format!("width:{progress}%")></div></div>
+                                    </Show>
+                                </div>
+                                <div class="row-actions">
+                                    <Show when=move || failed>
+                                        <button title="重试" on:click=move |_| crate::downloads::retry_download(&ctx_row, song_id)>
+                                            <Icon name="refresh" />
+                                        </button>
+                                    </Show>
+                                    <button title=move || if failed { "移除" } else { "取消下载" } on:click=move |_| crate::downloads::cancel_download(&ctx_row, song_id)>
+                                        <Icon name="x" />
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+            </Show>
+        </div>
+    }
 }
 
 #[component]
@@ -386,6 +489,34 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </div>
                 </div>
+
+                <h3>"下载"</h3>
+                <div class="item">
+                    <div class="left">
+                        <div class="title">"优先播放已下载的歌曲"</div>
+                    </div>
+                    <div class="right">
+                        <div class="toggle">
+                            <input
+                                id="cache-enabled"
+                                type="checkbox"
+                                prop:checked=move || settings.get().cache_enabled
+                                on:change={
+                                    let update_settings = update_settings.clone();
+                                    move |ev| {
+                                        let checked = event_target_checked(&ev);
+                                        update_settings(&|s| s.cache_enabled = checked);
+                                    }
+                                }
+                            />
+                            <label for="cache-enabled"></label>
+                        </div>
+                    </div>
+                </div>
+                {move || {
+                    let ctx_dl = ctx_sv.with_value(|ctx| ctx.clone());
+                    view! { <DownloadsPanel ctx=ctx_dl /> }.into_any()
+                }}
 
                 <div class="item">
                     <div class="left"><div class="title">"本地数据"</div></div>

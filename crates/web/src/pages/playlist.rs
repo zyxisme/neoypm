@@ -268,6 +268,10 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                     let play_playlist = move |_| {
                         player::play_playlist(&play_ctx, pid, None, is_liked_page);
                     };
+                    let dl_ctx = ctx.clone();
+                    let download_all = move |_| {
+                        crate::downloads::download_playlist(&dl_ctx, pid);
+                    };
                     let sub_ctx = ctx.clone();
                     let toggle_sub = move |_| {
                         if !sub_ctx.is_account_logged_in() {
@@ -446,6 +450,14 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                         } else {
                                             view! { <span></span> }.into_any()
                                         }}
+                                        <button
+                                            class="button-two-tone grey"
+                                            style="width:38px; padding:8px 0;"
+                                            title="下载全部"
+                                            on:click=download_all.clone()
+                                        >
+                                            <Icon name="download" />
+                                        </button>
                                         <button
                                             class="button-two-tone grey"
                                             style="width:38px; padding:8px 0;"

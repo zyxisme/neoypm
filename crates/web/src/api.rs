@@ -766,6 +766,17 @@ pub async fn search_mvs(
 // ---------- tracks / lyrics / mv ----------
 
 pub async fn fetch_song_url(id: i64, br: &str) -> Result<String, String> {
+    fetch_song_url_value(id, br)
+        .await?
+        .get("url")
+        .and_then(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "该歌曲暂无可用音源（可能需要登录或受版权限制）".to_string())
+}
+
+/// Raw `/song/url` data entry, used by the download cache for bitrate/format info.
+pub async fn fetch_song_url_value(id: i64, br: &str) -> Result<Value, String> {
     let v = api_ok(
         "/song/url",
         &[("id", id.to_string()), ("br", br.to_string())],
@@ -773,10 +784,7 @@ pub async fn fetch_song_url(id: i64, br: &str) -> Result<String, String> {
     .await?;
     v.get("data")
         .and_then(|d| d.get(0))
-        .and_then(|song| song.get("url"))
-        .and_then(|u| u.as_str())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
+        .cloned()
         .ok_or_else(|| "该歌曲暂无可用音源（可能需要登录或受版权限制）".to_string())
 }
 

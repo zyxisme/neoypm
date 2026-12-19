@@ -3,7 +3,7 @@
 //! reversed mode, play-next queue, personal FM, playlist sources).
 
 use crate::store::{AppCtx, PlaylistSource, RepeatMode};
-use crate::{api, util};
+use crate::{api, cache, util};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -252,19 +252,99 @@ pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
     spawn_local(async move {
         let id = track.id;
 
-        // Fetch lyric in parallel (best effort).
+        // Prefer the local download cache; fall back to the network.
+        let cached_audio = if ctx.settings.get_untracked().cache_enabled {
+            cache::get_audio(id).await.unwrap_or(None)
+        } else {
+            None
+        };
+        let has_cached_lyric = cached_audio.is_some();
+
+        // Fetch lyric in parallel (best effort); downloaded songs read the
+        // lyric that was stored alongside the audio.
         let lctx = ctx.clone();
         spawn_local(async move {
-            if let Ok(payload) = api::fetch_lyric_full(id).await {
+            let state = if has_cached_lyric {
+                crate::downloads::lyric_from_download(id).await
+            } else {
+                api::fetch_lyric_full(id)
+                    .await
+                    .map(crate::downloads::lyric_state)
+            };
+            if let Ok(state) = state {
                 if is_current_generation(generation) {
-                    lctx.lyrics.set(crate::store::LyricState {
-                        lrc: payload.lrc.map(|l| l.lyric).unwrap_or_default(),
-                        tlyric: payload.tlyric.map(|l| l.lyric).unwrap_or_default(),
-                        romalrc: payload.romalrc.map(|l| l.lyric).unwrap_or_default(),
-                    });
+                    lctx.lyrics.set(state);
                 }
             }
         });
+
+        if let Some(bytes) = cached_audio {
+            // Offline playback from the IndexedDB download cache.
+            if !is_current_generation(generation) {
+                return;
+            }
+            // Label the blob with the real container type (MP3 / FLAC / …)
+            // from the download record; legacy records fall back to MP3.
+            let format = cache::get_meta(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|m| m.format)
+                .unwrap_or_else(|| "MP3".to_string());
+            let Some(object_url) = crate::downloads::audio_object_url_for(&bytes, &format) else {
+                ctx.player.update(|p| {
+                    p.playing = false;
+                    p.loading = false;
+                });
+                ctx.toast("本地缓存读取失败");
+                return;
+            };
+            if let Some(a) = audio() {
+                a.set_src(&object_url);
+                a.set_volume(ctx.settings.get_untracked().volume.clamp(0.0, 1.0));
+                a.set_muted(false);
+                a.load();
+                if autoplay {
+                    let promise = a.play();
+                    match promise {
+                        Ok(p) => {
+                            let ctx2 = ctx.clone();
+                            spawn_local(async move {
+                                match JsFuture::from(p).await {
+                                    Ok(_) => {
+                                        if is_current_generation(generation) {
+                                            ctx2.player.update(|pl| {
+                                                pl.playing = true;
+                                                pl.loading = false;
+                                            });
+                                            if let Some(t) = ctx2.player.get_untracked().current {
+                                                update_media_session(&ctx2, &t, true);
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        ctx2.player.update(|pl| {
+                                            pl.playing = false;
+                                            pl.loading = false;
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            ctx.player.update(|pl| {
+                                pl.playing = false;
+                                pl.loading = false;
+                            });
+                            ctx.toast("无法开始播放，请检查音源");
+                        }
+                    }
+                } else {
+                    ctx.player.update(|pl| pl.loading = false);
+                }
+            }
+            return;
+        }
 
         let br = ctx.settings.get_untracked().quality_br().to_string();
         match api::fetch_song_url(id, &br).await {
@@ -434,6 +514,20 @@ fn play_current_from_list(ctx: &AppCtx) {
     }
     let ctx2 = ctx.clone();
     spawn_local(async move {
+        // Songs that were downloaded carry their track record in IndexedDB,
+        // so the queue keeps advancing with no network at all.
+        if let Ok(Some(meta)) = cache::get_meta(id).await
+            && meta.track.id != 0
+        {
+            let still_same = {
+                let p = ctx2.player.get_untracked();
+                p.active_list().get(p.active_index()).copied() == Some(id)
+            };
+            if still_same {
+                start_track(&ctx2, meta.track, true);
+            }
+            return;
+        }
         match api::fetch_songs_detail(&[id]).await {
             Ok(mut tracks) if !tracks.is_empty() => {
                 let track = tracks.remove(0);

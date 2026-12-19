@@ -1,4 +1,8 @@
-/* NeoYPM service worker: cache static shell, never cache /api. */
+/* NeoYPM service worker: cache static shell, never cache /api.
+ *
+ * This worker only manages Cache Storage entries named `neoypm-shell-*`.
+ * User song downloads live in IndexedDB (database `neoypm`) and are never
+ * touched here: they survive app upgrades by design. */
 var CACHE = 'neoypm-shell-__BUILD_VERSION__';
 var SHELL = [
   '/',

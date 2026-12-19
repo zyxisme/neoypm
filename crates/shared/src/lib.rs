@@ -743,7 +743,7 @@ fn trim_float(value: f64) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LyricPayload {
     #[serde(default)]
     pub lrc: Option<LyricText>,
@@ -757,7 +757,7 @@ pub struct LyricPayload {
     pub trans_user: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LyricText {
     #[serde(default)]
     pub lyric: String,

@@ -30,7 +30,12 @@ pub fn AlbumPage() -> impl IntoView {
             if id == 0 {
                 Err("无效的专辑 ID".to_string())
             } else {
-                api::fetch_album(id).await
+                match api::fetch_album(id).await {
+                    Ok(album) => Ok(album),
+                    // Offline (or API error): rebuild the page from the
+                    // album record stored alongside a downloaded song.
+                    Err(e) => offline_album(id).await.ok_or(e),
+                }
             }
         }
     });
@@ -136,6 +141,10 @@ pub fn AlbumPage() -> impl IntoView {
                     let play_ctx = ctx.clone();
                     let play_album = move |_| {
                         player::play_album(&play_ctx, album_id, None);
+                    };
+                    let dl_ctx = ctx.clone();
+                    let download_all = move |_| {
+                        crate::downloads::download_album(&dl_ctx, album_id);
                     };
                     let sub_ctx = ctx.clone();
                     let toggle_sub = move |_| {
@@ -262,6 +271,14 @@ pub fn AlbumPage() -> impl IntoView {
                                     <button
                                         class="button-two-tone grey"
                                         style="width:38px;padding:8px 0;"
+                                        title="下载全部"
+                                        on:click=download_all
+                                    >
+                                        <Icon name="download" />
+                                    </button>
+                                    <button
+                                        class="button-two-tone grey"
+                                        style="width:38px;padding:8px 0;"
                                         on:click=open_menu_click
                                     >
                                         <Icon name="more" />
@@ -312,4 +329,19 @@ pub fn AlbumPage() -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// Album page data with no network: the album record captured at download
+/// time plus the downloaded songs of that album as its track list.
+async fn offline_album(album_id: i64) -> Option<shared::Album> {
+    let downloads = crate::cache::list_downloads().await.ok()?;
+    let mine: Vec<shared::Track> = downloads
+        .iter()
+        .filter(|m| m.album_id == album_id)
+        .map(|m| m.track.clone())
+        .collect();
+    let meta = downloads.iter().find(|m| m.album_id == album_id)?;
+    let mut album = meta.album_info.clone()?;
+    album.songs = mine;
+    Some(album)
 }

@@ -2,14 +2,16 @@
 //! UI design mirrors YesPlayMusic v0.4.x (NetEase Music edition).
 
 mod api;
+mod cache;
 mod components;
+mod downloads;
 mod lyrics;
 mod pages;
 mod player;
 mod store;
 mod util;
 
-use components::{ContextMenuHost, ModalsHost, Navbar, PlayerBar, ToastHost};
+use crate::components::{ContextMenuHost, ModalsHost, Navbar, PlayerBar, ToastHost};
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::use_location;
@@ -39,6 +41,17 @@ fn App() -> impl IntoView {
     player::restore_player(&ctx);
     player::spawn_ticker(ctx.clone());
     ctx.refresh_account();
+    ctx.refresh_downloaded_ids();
+    // Downloads interrupted by a reload or a closed tab come back as
+    // retryable entries on the downloads page.
+    let ctx_recover = ctx.clone();
+    leptos::task::spawn_local(async move {
+        downloads::recover_tasks(&ctx_recover).await;
+    });
+    // Ask the browser to exempt the download cache from eviction under
+    // storage pressure. Downloads must survive upgrades and must not be
+    // treated as disposable cache.
+    request_persistent_storage();
 
     // Apply theme whenever settings change.
     let ctx_theme = ctx.clone();
@@ -118,6 +131,7 @@ fn AppShell() -> impl IntoView {
                     <Route path=path!("/next") view=NextPage />
                     <Route path=path!("/new-album") view=NewAlbumPage />
                     <Route path=path!("/library") view=LibraryPage />
+                    <Route path=path!("/downloads") view=DownloadsPage />
                     <Route path=path!("/library/liked-songs") view=LikedSongsPage />
                     <Route path=path!("/daily") view=DailyPage />
                     <Route path=path!("/daily/songs") view=DailyPage />
@@ -140,3 +154,27 @@ fn AppShell() -> impl IntoView {
 // Keep JsValue import used by wasm-bindgen glue in some configurations.
 #[allow(dead_code)]
 fn _js_value_marker(_: JsValue) {}
+
+/// Request `navigator.storage.persist()` so IndexedDB downloads are not
+/// evicted when the browser runs low on space. Silently ignores refusal;
+/// the data stays usable either way.
+fn request_persistent_storage() {
+    let Some(storage) = web_sys::window().map(|w| w.navigator().storage()) else {
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(persisted) = storage.persisted() else {
+            return;
+        };
+        if wasm_bindgen_futures::JsFuture::from(persisted)
+            .await
+            .unwrap_or(JsValue::FALSE)
+            == JsValue::TRUE
+        {
+            return;
+        }
+        if let Ok(promise) = storage.persist() {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        }
+    });
+}

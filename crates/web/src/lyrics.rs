@@ -193,8 +193,20 @@ pub fn LyricsPage() -> impl IntoView {
                     let settings = ctx.settings.get();
                     let track_id = track.id;
                     let title = track.name.clone();
-                    let cover = track.cover_or_default(1024);
-                    let cover_shadow = format!("background-image:url('{}');", cover.replace('\'', "%27"));
+                    let cover = crate::downloads::local_cover_source(
+                        track.album_id(),
+                        track.cover_or_default(1024),
+                    );
+                    let cover = move || cover.get();
+                    let cover_shadow = {
+                        let cover = cover;
+                        move || {
+                            format!(
+                                "background-image:url('{}');",
+                                cover().replace('\'', "%27")
+                            )
+                        }
+                    };
                     let artist = track.artist_refs().first().cloned();
                     let album = track.album_ref().cloned();
                     let liked = Memo::new({

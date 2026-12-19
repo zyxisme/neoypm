@@ -146,6 +146,21 @@ pub fn format_date_ms(ms: i64) -> String {
     )
 }
 
+/// Local date and time, e.g. `2026-12-19 14:03`.
+pub fn format_datetime_ms(ms: i64) -> String {
+    let Some(date) = date_from_ms(ms) else {
+        return String::new();
+    };
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes()
+    )
+}
+
 pub fn year_from_ms(ms: i64) -> String {
     date_from_ms(ms)
         .map(|d| d.get_full_year().to_string())

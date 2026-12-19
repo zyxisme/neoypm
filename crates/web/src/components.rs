@@ -87,9 +87,15 @@ pub fn Cover(
     let kind_for_play = kind.clone();
     let kind_for_nav = kind.clone();
     let kind_for_cover = kind.clone();
-    let image_for_img = image.clone();
     let image_attr = image.clone();
     let _ = image_for_shadow;
+    // Album covers stored by a download are shown when offline. The signal
+    // starts at the network URL and flips to the local blob once read.
+    let image_for_img = match kind.as_str() {
+        "album" if id != 0 => crate::downloads::local_cover_source(id, image.clone()),
+        "artist" if id != 0 => crate::downloads::local_artist_image_source(id, image.clone()),
+        _ => Memo::new(move |_| image.clone()),
+    };
 
     let play_action = {
         let ctx = ctx.clone();
@@ -150,7 +156,7 @@ pub fn Cover(
                     </Show>
                 </div>
                 <img
-                    src=image
+                    src=move || image_for_img.get()
                     style=img_style
                     class=img_class
                     loading="lazy"
@@ -963,6 +969,7 @@ pub fn Navbar() -> impl IntoView {
                 <A href="/" class:active=move || pathname.get() == "/" >"首页"</A>
                 <A href="/explore" class:active=move || pathname.get().starts_with("/explore") >"发现"</A>
                 <A href="/library" class:active=move || pathname.get().starts_with("/library") >"音乐库"</A>
+                <A href="/downloads" class:active=move || pathname.get().starts_with("/downloads") >"已下载"</A>
             </div>
             <div class="right-part">
                 <div class="search-box">
@@ -1018,7 +1025,13 @@ pub fn PlayerBar() -> impl IntoView {
                     let id = track.id;
                     move |_| ctx_like.liked.get().song_ids.contains(&id)
                 });
-                let cover = track.cover_or_default(224);
+                // Prefer the cover stored alongside a download so the player
+                // bar still shows artwork with no network.
+                let cover = crate::downloads::local_cover_source(
+                    track.album_id(),
+                    track.cover_or_default(224),
+                );
+                let cover = move || cover.get();
                 let title = track.name.clone();
                 let artists = track.artist_refs().to_vec();
                 let artists_text = track.artist_names();
@@ -1144,6 +1157,7 @@ pub fn PlayerBar() -> impl IntoView {
                                             </Show>
                                         </button>
                                     </div>
+                                    <DownloadButton ctx=body_ctx song_id=track.id />
                                 </div>
                                 <div class="blank"></div>
                             </div>
@@ -1282,6 +1296,67 @@ pub fn PlayerBar() -> impl IntoView {
                 .into_any()
             }}
         </Show>
+    }
+}
+
+// ---------------- Download button ----------------
+
+/// Download state of one song as a compact icon button. Used in the player
+/// bar; the same three states apply anywhere a single song is shown.
+#[component]
+pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
+    let downloaded = Memo::new(move |_| ctx.is_downloaded(song_id));
+    // Progress of this song's task, if it is the one currently downloading.
+    let task = Memo::new(move |_| {
+        ctx.download_tasks
+            .get()
+            .into_iter()
+            .find(|t| t.song_id == song_id)
+    });
+    let click = move |_| {
+        if downloaded.get_untracked() {
+            let confirmed = web_sys::window()
+                .and_then(|w| {
+                    w.confirm_with_message("确定要删除这首已下载的歌曲吗？")
+                        .ok()
+                })
+                .unwrap_or(false);
+            if confirmed {
+                crate::downloads::remove_download(&ctx, song_id);
+            }
+        } else if task.with(|t| t.is_none()) {
+            crate::downloads::start_download(&ctx, song_id);
+        }
+    };
+    view! {
+        <div class="download-button">
+            <button
+                class="button-icon"
+                class:active=move || downloaded.get()
+                title=move || match (downloaded.get(), task.get()) {
+                    (true, _) => "已下载（点击删除）".to_string(),
+                    (false, Some(t)) => t.error.unwrap_or_else(|| "正在下载…".to_string()),
+                    (false, None) => "下载".to_string(),
+                }
+                on:click=click
+            >
+                <Show
+                    when=move || downloaded.get()
+                    fallback=move || {
+                        view! {
+                            <Show
+                                when=move || task.with(|t| t.is_some())
+                                fallback=|| view! { <Icon name="download" /> }
+                            >
+                                <span class="dl-ring"></span>
+                            </Show>
+                        }
+                    }
+                >
+                    <Icon name="check" />
+                </Show>
+            </button>
+        </div>
     }
 }
 
@@ -1426,6 +1501,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                     let remove_cloud = context.removable_cloud;
                     let playlist_id = context.playlist_id;
                     let queue_index = context.queue_index;
+                    let downloaded = ctx_for_items.is_downloaded(track.id);
 
                     let c_play = ctx_for_items.clone();
                     let t_play = track.clone();
@@ -1437,6 +1513,8 @@ pub fn ContextMenuHost() -> impl IntoView {
                     let c_add_pl = ctx_for_items.clone();
                     let c_copy = ctx_for_items.clone();
                     let c_remove_cloud = ctx_for_items.clone();
+                    let c_download = ctx_for_items.clone();
+                    let c_undownload = ctx_for_items.clone();
                     view! {
                         <>
                             {(!is_cloud).then(|| view! {
@@ -1457,6 +1535,18 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 c_queue.close_menu();
                                 player::add_to_play_next(&c_queue, track_id);
                             }>"添加到队列"</div>
+                            {(!is_cloud && !downloaded).then(|| view! {
+                                <div class="item" on:click=move |_| {
+                                    c_download.close_menu();
+                                    crate::downloads::start_download(&c_download, track_id);
+                                }>"下载"</div>
+                            })}
+                            {(!is_cloud && downloaded).then(|| view! {
+                                <div class="item" on:click=move |_| {
+                                    c_undownload.close_menu();
+                                    crate::downloads::remove_download(&c_undownload, track_id);
+                                }>"删除下载"</div>
+                            })}
                             {queue_index.map(|idx| {
                                 let c = c_remove_queue.clone();
                                 view! {

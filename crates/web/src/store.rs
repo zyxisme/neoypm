@@ -174,6 +174,9 @@ pub struct Settings {
     pub enabled_playlist_categories: Vec<String>,
     #[serde(default = "default_volume")]
     pub volume: f64,
+    /// Client-side download cache (audio + metadata + lyrics in IndexedDB).
+    #[serde(default = "default_true", rename = "cacheEnabled")]
+    pub cache_enabled: bool,
 }
 
 fn default_lang() -> String {
@@ -226,6 +229,7 @@ impl Default for Settings {
             show_lyrics_time: false,
             enabled_playlist_categories: default_enabled_categories(),
             volume: default_volume(),
+            cache_enabled: true,
         }
     }
 }
@@ -914,6 +918,10 @@ pub struct AppCtx {
     pub menu: RwSignal<Option<MenuState>>,
     pub show_lyrics: RwSignal<bool>,
     pub reload_bump: RwSignal<u32>,
+    /// Songs currently being downloaded (progress for the settings manager).
+    pub download_tasks: RwSignal<Vec<crate::downloads::DownloadTask>>,
+    /// IDs of fully downloaded songs, mirrored from IndexedDB at startup.
+    pub downloaded_ids: RwSignal<Vec<i64>>,
 }
 
 static TOAST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -943,7 +951,31 @@ impl AppCtx {
             menu: RwSignal::new(None),
             show_lyrics: RwSignal::new(false),
             reload_bump: RwSignal::new(0),
+            download_tasks: RwSignal::new(Vec::new()),
+            downloaded_ids: RwSignal::new(Vec::new()),
         }
+    }
+
+    /// True when the song's audio is stored locally in IndexedDB.
+    pub fn is_downloaded(&self, id: i64) -> bool {
+        self.downloaded_ids
+            .with(|list| list.binary_search(&id).is_ok())
+    }
+
+    /// Refresh the downloaded-id index from IndexedDB (sorted for bsearch).
+    pub fn refresh_downloaded_ids(&self) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            let ids = match crate::cache::list_downloads().await {
+                Ok(list) => {
+                    let mut ids: Vec<i64> = list.iter().map(|m| m.id).collect();
+                    ids.sort_unstable();
+                    ids
+                }
+                Err(_) => Vec::new(),
+            };
+            ctx.downloaded_ids.set(ids);
+        });
     }
 
     pub fn toast(&self, message: impl Into<String>) {
