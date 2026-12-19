@@ -20,3 +20,4 @@ gloo-timers.workspace = true
 web-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+md-5 = "0.10"

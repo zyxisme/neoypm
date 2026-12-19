@@ -167,6 +167,31 @@ async fn login_hashes_password_with_md5() {
     assert_eq!(cap[0].path, "/eapi/w/login");
 }
 
+#[tokio::test]
+async fn cellphone_login_returns_session_cookies() {
+    let (base, captured) = start_mock(
+        json!({"code": 200, "profile": {"userId": 1, "nickname": "u"}}).to_string(),
+        Some("MUSIC_U=session; Domain=.music.163.com; Path=/; HTTPOnly".to_string()),
+    )
+    .await;
+    let client = NcmClient::new(temp_dir(), true).unwrap();
+    let p = params(&[
+        ("phone", "13800138000"),
+        ("md5_password", "5ebe2294ecd0e0f08eab7690d2a6ee69"),
+        ("countrycode", "86"),
+        ("domain", &base),
+    ]);
+    let resp = dispatch(&client, "/login/cellphone", &p)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.cookies, vec!["MUSIC_U=session; Path=/; HTTPOnly"]);
+    let body_cookie = resp.body["cookie"].as_str().unwrap();
+    assert!(body_cookie.contains("MUSIC_U=session"), "{body_cookie}");
+    let cap = captured.lock().unwrap();
+    assert_eq!(cap[0].path, "/weapi/w/login/cellphone");
+}
+
 #[test]
 fn qr_create_returns_data_url() {
     let client = NcmClient::new(temp_dir(), true).unwrap();
@@ -250,8 +275,13 @@ async fn eapi_probe_captures_nmtid_and_reuses_it() {
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
-    // First request had no NMTID, the second one reuses the server-issued value.
-    assert!(!cookie_header(0).contains("NMTID=00OCAPTURED"));
+    // First request is the probe: it must go out without any NMTID so NetEase
+    // issues one. The second request reuses the server-issued value.
+    assert!(
+        !cookie_header(0).contains("NMTID="),
+        "probe must not send a fabricated NMTID: {}",
+        cookie_header(0)
+    );
     assert!(
         cookie_header(1).contains("NMTID=00OCAPTURED"),
         "{}",

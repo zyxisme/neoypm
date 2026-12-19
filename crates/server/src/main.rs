@@ -192,6 +192,29 @@ async fn build_params(req: axum::extract::Request) -> ncm_api::Params {
             }
         }
     }
+    // Mirror the reference server injecting the client IP: honour a reverse
+    // proxy's X-Real-IP / X-Forwarded-For unless the caller passed realIP.
+    let has_real_ip = map
+        .get("realIP")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_real_ip
+        && let Some(ip) = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split(',').next())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    {
+        map.insert("realIP".to_string(), Value::String(ip.to_string()));
+    }
     // Incoming Cookie header is passed separately; an explicit `cookie` param wins.
     let cookie_header = headers
         .get(header::COOKIE)
@@ -491,5 +514,32 @@ mod tests {
             .unwrap();
         let response = build_router(test_state()).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn real_ip_headers_are_forwarded() {
+        let request = Request::builder()
+            .uri("/api/search?keywords=x")
+            .header("x-real-ip", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        let params = build_params(request).await;
+        assert_eq!(params.opt("realIP").as_deref(), Some("203.0.113.9"));
+
+        let request = Request::builder()
+            .uri("/api/search?keywords=x")
+            .header("x-forwarded-for", "198.51.100.7, 10.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        let params = build_params(request).await;
+        assert_eq!(params.opt("realIP").as_deref(), Some("198.51.100.7"));
+
+        let request = Request::builder()
+            .uri("/api/search?keywords=x&realIP=192.0.2.1")
+            .header("x-real-ip", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap();
+        let params = build_params(request).await;
+        assert_eq!(params.opt("realIP").as_deref(), Some("192.0.2.1"));
     }
 }

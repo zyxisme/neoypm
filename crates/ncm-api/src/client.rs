@@ -11,6 +11,7 @@ use rand::Rng;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DOMAIN: &str = "https://music.163.com";
@@ -100,6 +101,9 @@ pub struct NcmClient {
     pub env_cookie: Option<String>,
     anonymous_token: RwLock<String>,
     nmtid: RwLock<String>,
+    /// Mirrors Node's `NMTID_RETRIES_LEFT`: only probe for a server-issued
+    /// NMTID while the global value is still unknown.
+    nmtid_retries_left: AtomicU8,
     state_dir: PathBuf,
 }
 
@@ -236,6 +240,7 @@ impl NcmClient {
             env_cookie,
             anonymous_token: RwLock::new(anonymous_token),
             nmtid: RwLock::new(String::new()),
+            nmtid_retries_left: AtomicU8::new(3),
             state_dir,
         })
     }
@@ -375,18 +380,26 @@ impl NcmClient {
             Value::String(existing(&result, "appver").unwrap_or_else(|| appver.to_string())),
         );
 
-        // NMTID: keep user value, else server-captured value, else a fresh random.
-        if !result.contains_key("NMTID") {
-            let global = self.nmtid.read().unwrap().clone();
-            let value = if !global.is_empty() {
-                global
-            } else if crypto == CryptoKind::Eapi {
-                // Mirrors Node's probe behaviour with a generated value.
-                format!("00O{}", random_hex(19))
-            } else {
-                format!("00O{}", random_hex(19))
-            };
+        // NMTID: keep caller value, else the server-captured value. When it
+        // is still unknown, an eapi request must go out *without* NMTID so
+        // NetEase issues one in Set-Cookie (mirrors Node's request.js probe).
+        let caller_nmtid = existing(&result, "NMTID").filter(|s| !s.is_empty());
+        if let Some(value) = caller_nmtid {
             result.insert("NMTID".to_string(), Value::String(value));
+        } else {
+            let global = self.nmtid.read().unwrap().clone();
+            if !global.is_empty() {
+                result.insert("NMTID".to_string(), Value::String(global));
+            } else if self.nmtid_retries_left.load(Ordering::Relaxed) == 0
+                || crypto != CryptoKind::Eapi
+            {
+                result.insert(
+                    "NMTID".to_string(),
+                    Value::String(format!("00O{}", random_hex(19))),
+                );
+            } else {
+                result.remove("NMTID");
+            }
         }
 
         let has_music_u = result.contains_key("MUSIC_U");
@@ -427,14 +440,14 @@ impl NcmClient {
     pub async fn send(&self, uri: &str, data: Value, options: RequestOptions) -> ApiResult {
         let crypto = options.crypto.unwrap_or(CryptoKind::Eapi);
         let caller_cookie = self.resolve_cookie(&options);
-        // Upstream only probes for a server-issued NMTID when the caller did
-        // not supply one; `process_cookie_object` always fills a value in.
-        let sent_nmtid = caller_cookie.contains_key("NMTID");
         let cookie = if has_cookie(&caller_cookie) || !caller_cookie.is_empty() {
             self.process_cookie_object(caller_cookie, crypto)
         } else {
             self.process_cookie_object(CookieMap::new(), crypto)
         };
+        // Upstream only probes for a server-issued NMTID when the outgoing
+        // eapi request did not carry one.
+        let sent_nmtid = cookie.contains_key("NMTID");
         let csrf = cookie
             .get("__csrf")
             .and_then(|v| v.as_str())
@@ -566,7 +579,7 @@ impl NcmClient {
                     if let Ok(client) = reqwest::Client::builder().proxy(p).build() {
                         return self
                             .send_with_client(
-                                client, url, form_pairs, headers, options, crypto, e_r,
+                                client, url, form_pairs, headers, options, crypto, e_r, sent_nmtid,
                             )
                             .await;
                     }
@@ -610,6 +623,14 @@ impl NcmClient {
         {
             return;
         }
+        let previous =
+            self.nmtid_retries_left
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                });
+        if previous.is_err() {
+            return;
+        }
         for raw in clean_cookies {
             let value = raw
                 .split(';')
@@ -633,8 +654,9 @@ impl NcmClient {
         form_pairs: Vec<(String, String)>,
         headers: Vec<(String, String)>,
         options: RequestOptions,
-        _crypto: CryptoKind,
+        crypto: CryptoKind,
         use_e_r: bool,
+        sent_nmtid: bool,
     ) -> ApiResult {
         let body = encode_form(&form_pairs);
         let mut builder = client
@@ -662,6 +684,7 @@ impl NcmClient {
             Ok(b) => b,
             Err(e) => return Err(NcmResponse::error(502, 502, e.to_string())),
         };
+        self.capture_nmtid(&raw_cookies, crypto, sent_nmtid);
         self.finish_response(bytes.to_vec(), upstream_status, raw_cookies, use_e_r)
     }
 
@@ -742,11 +765,10 @@ impl NcmClient {
         if status == 200 { Ok(resp) } else { Err(resp) }
     }
 
-    /// Register an anonymous account (MUSIC_A token) when none is available.
+    /// Register an anonymous account (MUSIC_A token). The reference API
+    /// refreshes this token on every start; keep the previous token if the
+    /// refresh fails, but do not keep serving a potentially expired one forever.
     pub async fn bootstrap_anonymous_token(&self) {
-        if !self.anonymous_token().is_empty() {
-            return;
-        }
         let device_id = generate_device_id();
         let encoded_id = B64.encode(format!(
             "{device_id} {}",
@@ -776,8 +798,10 @@ impl NcmClient {
                 if let Some(music_a) = map.get("MUSIC_A").and_then(|v| v.as_str()) {
                     self.set_anonymous_token(music_a.to_string());
                     tracing::info!("匿名 token 已获取");
-                } else {
+                } else if self.anonymous_token().is_empty() {
                     tracing::info!("未获取到匿名 token，将以无状态匿名模式运行");
+                } else {
+                    tracing::warn!("刷新匿名 token 失败，继续使用已有 token");
                 }
             }
         }

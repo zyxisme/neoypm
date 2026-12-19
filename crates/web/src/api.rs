@@ -1,6 +1,7 @@
 //! Browser fetch wrapper + typed NetEase API calls.
 //! All requests are same-origin against `/api/*` served by the embedded server.
 
+use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use shared::{
@@ -144,10 +145,13 @@ pub async fn fetch_account() -> Result<Option<UserProfile>, String> {
 }
 
 pub async fn logout() -> Result<(), String> {
-    api("/logout", &[("timestamp", now_ms().to_string())]).await?;
+    // Mirror upstream YesPlayMusic `doLogout`: the local session must be
+    // cleared even when the API call fails.
+    let result = api("/logout", &[("timestamp", now_ms().to_string())]).await;
     clear_cookie("MUSIC_U");
-    let _ = clear_cookie("__csrf");
-    Ok(())
+    clear_cookie("__csrf");
+    clear_cookie("NMTID");
+    result.map(|_| ())
 }
 
 fn set_document_cookie(value: &str) {
@@ -162,31 +166,92 @@ fn set_document_cookie(value: &str) {
     }
 }
 
-fn set_cookie_pair(key: &str, value: &str) {
-    set_document_cookie(&format!("{key}={value}; path=/"));
-}
-
 fn clear_cookie(key: &str) {
     set_document_cookie(&format!("{key}=; path=/; max-age=0"));
 }
 
 /// Persist cookies returned in the response body (`body.cookie`).
+///
+/// `body.cookie` is the upstream's Set-Cookie headers joined with `;`, so it
+/// contains both actual cookies and attributes such as `Path=/`, `Max-Age`
+/// and `HTTPOnly`. Mirror the original YesPlayMusic `setCookies` and persist
+/// every real cookie pair, skipping request-inappropriate attributes while
+/// keeping `Max-Age` / `Expires` so a Secure cookie rejected on plain HTTP
+/// still survives a browser restart.
 pub fn sync_cookies_from_body(value: &Value) {
-    if let Some(cookie) = value.get("cookie").and_then(|c| c.as_str()) {
-        for pair in cookie.split(';') {
-            let pair = pair
-                .trim()
-                .replace(" HTTPOnly", "")
-                .replace(" HTTPOnly", "");
-            if let Some(eq) = pair.find('=') {
-                let k = pair[..eq].trim();
-                let v = pair[eq + 1..].trim();
-                if k == "MUSIC_U" || k == "__csrf" || k == "NMTID" {
-                    set_cookie_pair(k, v);
-                }
-            }
-        }
+    struct Cookie {
+        key: String,
+        value: String,
+        attrs: Vec<String>,
     }
+
+    fn is_attr(key: &str) -> bool {
+        matches!(
+            key.to_ascii_lowercase().as_str(),
+            "path"
+                | "domain"
+                | "expires"
+                | "max-age"
+                | "httponly"
+                | "secure"
+                | "samesite"
+                | "priority"
+        )
+    }
+
+    let Some(cookie) = value.get("cookie").and_then(|c| c.as_str()) else {
+        return;
+    };
+    let mut parsed: Vec<Cookie> = Vec::new();
+    for pair in cookie.split(';') {
+        let pair = pair.trim();
+        let Some(eq) = pair.find('=') else {
+            continue;
+        };
+        let key = pair[..eq].trim();
+        let val = pair[eq + 1..].trim();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        let lower = key.to_ascii_lowercase();
+        if is_attr(key) {
+            if (lower == "max-age" || lower == "expires")
+                && let Some(last) = parsed.last_mut()
+            {
+                last.attrs.push(format!("{lower}={val}"));
+            }
+            continue;
+        }
+        parsed.push(Cookie {
+            key: key.to_string(),
+            value: val.to_string(),
+            attrs: Vec::new(),
+        });
+    }
+    for cookie in parsed {
+        let mut s = format!("{}={}; path=/", cookie.key, cookie.value);
+        for attr in cookie.attrs {
+            s.push_str("; ");
+            s.push_str(&attr);
+        }
+        set_document_cookie(&s);
+    }
+}
+
+fn md5_hex(input: &str) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(input.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /**
@@ -218,7 +283,8 @@ pub async fn login_cellphone(
         "/login/cellphone",
         &[
             ("phone", phone.to_string()),
-            ("password", password.to_string()),
+            ("password", "fakePassword".to_string()),
+            ("md5_password", md5_hex(password)),
             ("countrycode", countrycode.to_string()),
             ("timestamp", now_ms().to_string()),
         ],
@@ -239,7 +305,8 @@ pub async fn login_email(email: &str, password: &str) -> Result<LoginSuccess, St
         "/login",
         &[
             ("email", email.to_string()),
-            ("password", password.to_string()),
+            ("password", "fakePassword".to_string()),
+            ("md5_password", md5_hex(password)),
             ("timestamp", now_ms().to_string()),
         ],
     )
@@ -254,18 +321,23 @@ pub async fn login_email(email: &str, password: &str) -> Result<LoginSuccess, St
     }
 }
 
-/// Establish the logged-in state after a successful login. The profile that
-/// NetEase returns with the login response is authoritative; `/user/account`
-/// is only asked when it is missing, so a flaky second request can no longer
-/// log the user straight back out.
+/// Establish the logged-in state after a successful login. Ask
+/// `/user/account` first, exactly like the original YesPlayMusic
+/// `handleLoginResponse` -> `fetchUserProfile` flow, so we only report success
+/// when the stored cookies actually authenticate the session. If that call
+/// fails transiently, fall back to the profile returned by the login endpoint
+/// instead of throwing away a valid session.
 pub async fn establish_login(success: LoginSuccess) -> Result<UserProfile, String> {
-    if let Some(profile) = success.profile {
-        return Ok(profile);
-    }
     match fetch_account().await {
         Ok(Some(profile)) => Ok(profile),
-        Ok(None) => Err("登录状态获取失败，请重试".to_string()),
-        Err(e) => Err(format!("登录状态获取失败：{e}")),
+        Ok(None) => match success.profile {
+            Some(profile) => Ok(profile),
+            None => Err("登录状态获取失败，请重试".to_string()),
+        },
+        Err(e) => match success.profile {
+            Some(profile) => Ok(profile),
+            None => Err(format!("登录状态获取失败：{e}")),
+        },
     }
 }
 

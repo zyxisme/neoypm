@@ -66,32 +66,12 @@ pub fn has_cookie(cookie: &CookieMap) -> bool {
 
 /// Remove `Domain=...` from a Set-Cookie value (mirrors Node `cleanCookie`).
 pub fn clean_set_cookie(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    if let Some(idx) = lower.find("domain=") {
-        let start = input[..idx]
-            .rfind(|c: char| c.is_whitespace())
-            .map(|i| i + 1)
-            .unwrap_or(idx);
-        let rest = &input[idx..];
-        let end_rel = rest
-            .find(|c: char| c == ';' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let mut out = String::with_capacity(input.len());
-        out.push_str(&input[..start]);
-        let mut tail = &rest[end_rel..];
-        while tail.starts_with(';') || tail.starts_with(' ') {
-            tail = &tail[1..];
-        }
-        if !tail.is_empty() {
-            if !out.ends_with("; ") && !out.is_empty() {
-                out.push_str("; ");
-            }
-            out.push_str(tail);
-        }
-        out.trim_end_matches(';').trim().to_string()
-    } else {
-        input.to_string()
-    }
+    input
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.to_ascii_lowercase().starts_with("domain="))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]
@@ -112,6 +92,10 @@ mod tests {
         assert_eq!(
             clean_set_cookie("MUSIC_U=abc; Domain=.music.163.com; Path=/"),
             "MUSIC_U=abc; Path=/"
+        );
+        assert_eq!(
+            clean_set_cookie("MUSIC_U=abc;Domain=.music.163.com;Path=/;HTTPOnly"),
+            "MUSIC_U=abc; Path=/; HTTPOnly"
         );
     }
 }

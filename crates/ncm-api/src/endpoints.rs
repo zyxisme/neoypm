@@ -402,7 +402,24 @@ pub async fn dispatch(client: &NcmClient, route: &str, params: &Params) -> Optio
                 }
             }
         }
-        "/logout" => forward(client, params, None, "/api/logout", json!({})).await,
+        "/logout" => {
+            let mut result = forward(client, params, None, "/api/logout", json!({})).await;
+            // Always expire the session cookies locally even if the upstream
+            // call fails. HttpOnly cookies set by upstream cannot be removed
+            // by frontend JavaScript, so the server must send clearing headers.
+            let clearing = [
+                "MUSIC_U=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+                "__csrf=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+                "NMTID=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+            ];
+            match &mut result {
+                Ok(resp) | Err(resp) => {
+                    resp.cookies
+                        .extend(clearing.iter().map(|cookie| cookie.to_string()));
+                }
+            }
+            result
+        }
         // ---- track / lyric / mv ----
         "/lyric" => {
             let mut data = Map::new();
