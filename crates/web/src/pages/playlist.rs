@@ -10,6 +10,58 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shared::{Playlist, Track};
 
+async fn load_more_chunks(
+    ctx: AppCtx,
+    playlist_state: RwSignal<Option<Playlist>>,
+    tracks: RwSignal<Vec<Track>>,
+    loaded_count: RwSignal<usize>,
+    total_tracks: RwSignal<usize>,
+    has_more: RwSignal<bool>,
+    loading_more: RwSignal<bool>,
+    max_add: usize,
+) {
+    if loading_more.get_untracked() {
+        return;
+    }
+    loading_more.set(true);
+    let mut added = 0usize;
+    while added < max_add {
+        let Some(pl) = playlist_state.get_untracked() else {
+            break;
+        };
+        let ids: Vec<i64> = pl.track_ids.iter().map(|t| t.id).collect();
+        if ids.is_empty() {
+            has_more.set(false);
+            break;
+        }
+        let start = loaded_count.get_untracked();
+        if start >= ids.len() {
+            has_more.set(false);
+            break;
+        }
+        let take = 100usize.min(max_add - added).min(ids.len() - start);
+        let chunk: Vec<i64> = ids[start..start + take].to_vec();
+        match api::fetch_songs_detail(&chunk).await {
+            Ok(new_tracks) => {
+                let empty = new_tracks.is_empty();
+                tracks.update(|all| all.extend(new_tracks));
+                let next = start + take;
+                loaded_count.set(next);
+                added += take;
+                has_more.set(next < ids.len() && total_tracks.get_untracked() > next);
+                if empty {
+                    break;
+                }
+            }
+            Err(e) => {
+                ctx.toast(format!("加载更多失败：{e}"));
+                break;
+            }
+        }
+    }
+    loading_more.set(false);
+}
+
 #[component]
 pub fn PlaylistPage() -> impl IntoView {
     view! { <PlaylistDetail liked=false /> }
@@ -106,12 +158,55 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
     let search_keyword = RwSignal::new(String::new());
     let search_seq = RwSignal::new(0u64);
     let input_focus = RwSignal::new(false);
-
+    let search_input_ref = NodeRef::<leptos::html::Input>::new();
     Effect::new(move |_| {
-        if query.get().get("search").as_deref() == Some("1") {
-            search_open.set(true);
+        if search_open.get() {
+            spawn_local(async move {
+                TimeoutFuture::new(50).await;
+                if let Some(input) = search_input_ref.get() {
+                    let _ = input.focus();
+                }
+            });
         }
     });
+
+    Effect::new(move |_| {
+        let want = query.get().get("search").as_deref() == Some("1");
+        if want {
+            search_open.set(true);
+        } else if search_open.get_untracked() {
+            search_open.set(false);
+            search_input.set(String::new());
+            search_keyword.set(String::new());
+            search_seq.update(|n| *n += 1);
+        }
+    });
+
+    // Like upstream `searchInPlaylist`: opening search preloads up to 500 tracks.
+    Effect::new(move |_| {
+        if search_open.get() && playlist_state.get().is_some() && !loading_more.get_untracked() {
+            let ctx_search = ctx.clone();
+            spawn_local(async move {
+                load_more_chunks(
+                    ctx_search,
+                    playlist_state,
+                    tracks,
+                    loaded_count,
+                    total_tracks,
+                    has_more,
+                    loading_more,
+                    500,
+                )
+                .await;
+            });
+        }
+    });
+
+    // Lock background scrolling while the description modal is open.
+    Effect::new(move |_| {
+        crate::util::lock_main_scroll(show_desc.get());
+    });
+    on_cleanup(move || crate::util::lock_main_scroll(false));
 
     Effect::new(move |_| {
         if let Some(result) = detail.get() {
@@ -148,45 +243,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
             .collect()
     });
 
-    let load_more = {
-        let ctx = ctx.clone();
-        move || {
-            if loading_more.get_untracked() {
-                return;
-            }
-            let Some(pl) = playlist_state.get_untracked() else {
-                return;
-            };
-            let ids: Vec<i64> = pl.track_ids.iter().map(|t| t.id).collect();
-            let start = loaded_count.get_untracked();
-            if start >= ids.len() {
-                has_more.set(false);
-                return;
-            }
-            let end = (start + 100).min(ids.len());
-            let chunk: Vec<i64> = ids[start..end].to_vec();
-            let chunk_len = chunk.len();
-            let total = total_tracks.get_untracked();
-            let ctx2 = ctx.clone();
-            loading_more.set(true);
-            spawn_local(async move {
-                match api::fetch_songs_detail(&chunk).await {
-                    Ok(new_tracks) => {
-                        tracks.update(|all| all.extend(new_tracks));
-                        let next_loaded = start + chunk_len;
-                        loaded_count.set(next_loaded);
-                        has_more.set(next_loaded < total);
-                        loading_more.set(false);
-                    }
-                    Err(e) => {
-                        loading_more.set(false);
-                        ctx2.toast(format!("加载更多失败：{e}"));
-                    }
-                }
-            });
-        }
-    };
-
     let on_search_input = move |ev| {
         let value = event_target_value(&ev);
         search_input.set(value.clone());
@@ -199,8 +255,6 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
             }
         });
     };
-
-    let load_more_sv = StoredValue::new(load_more);
 
     view! {
         <div class="page-playlist">
@@ -230,6 +284,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                         && user_id != 0
                         && pid != ctx.liked.get_untracked().liked_playlist_id;
                     let subscribed = pl.subscribed;
+                    let show_subscribe = !liked && pl.creator_id() != user_id;
                     let pname = pl.name.clone();
                     let pname_attr = pl.name.clone();
                     let cover = pl.cover_or_default(1024);
@@ -312,6 +367,7 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                         <div class="input" style=move || if search_open.get() { "width:172px;" } else { "width:0px;" }>
                                             <Show when=move || search_open.get()>
                                                 <input
+                                                    node_ref=search_input_ref
                                                     type="search"
                                                     placeholder=move || if input_focus.get() { "" } else { "搜索歌单音乐" }
                                                     prop:value=search_input
@@ -375,13 +431,15 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                     <button class="button-two-tone grey play-button" on:click=play_playlist.clone()>
                                         <Icon name="play" />"播放"
                                     </button>
-                                    <button
-                                        class="button-two-tone grey"
-                                        style=if subscribed { "width:38px;padding:8px 0;color:var(--color-primary);background:var(--color-secondary-bg);" } else { "width:38px;padding:8px 0;" }
-                                        on:click=toggle_sub_special
-                                    >
-                                        <Icon name=if subscribed { "heart-solid" } else { "heart" } />
-                                    </button>
+                                    {show_subscribe.then(|| view! {
+                                        <button
+                                            class="button-two-tone grey"
+                                            style=if subscribed { "width:38px;padding:8px 0;color:var(--color-primary);background:var(--color-secondary-bg);" } else { "width:38px;padding:8px 0;" }
+                                            on:click=toggle_sub_special.clone()
+                                        >
+                                            <Icon name=if subscribed { "heart-solid" } else { "heart" } />
+                                        </button>
+                                    })}
                                     <button class="button-two-tone grey" style="width:38px;padding:8px 0;" on:click=open_special_ev>
                                         <Icon name="more" />
                                     </button>
@@ -437,10 +495,10 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                         <button class="button-two-tone blue" on:click=play_playlist.clone()>
                                             <Icon name="play" />"播放"
                                         </button>
-                                        {if !is_liked_page {
+                                        {if show_subscribe {
                                             view! {
                                                 <button
-                                                    class=format!("button-two-tone {}", if subscribed { "grey" } else { "grey" })
+                                                    class="button-two-tone grey"
                                                     style=if subscribed { "color: var(--color-primary); background: var(--color-secondary-bg); width:38px; padding:8px 0;" } else { "width:38px; padding:8px 0;" }
                                                     on:click=toggle_sub.clone()
                                                 >
@@ -467,21 +525,24 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                         </button>
                                     </div>
                                 </div>
-                                <div class="search-box" on:click=move |_| search_open.set(true)>
-                                    <div class="container" class:active=move || input_focus.get()>
-                                        <Icon name="search" />
-                                        <div class="input">
-                                            <input
-                                                type="search"
-                                                placeholder=move || if input_focus.get() { "" } else { "搜索歌单音乐" }
-                                                prop:value=search_input
-                                                on:input=on_search_input
-                                                on:focus=move |_| input_focus.set(true)
-                                                on:blur=move |_| input_focus.set(false)
-                                            />
+                                <Show when=move || search_open.get()>
+                                    <div class="search-box">
+                                        <div class="container" class:active=move || input_focus.get()>
+                                            <Icon name="search" />
+                                            <div class="input">
+                                                <input
+                                                    node_ref=search_input_ref
+                                                    type="search"
+                                                    placeholder=move || if input_focus.get() { "" } else { "搜索歌单音乐" }
+                                                    prop:value=search_input
+                                                    on:input=on_search_input
+                                                    on:focus=move |_| input_focus.set(true)
+                                                    on:blur=move |_| input_focus.set(false)
+                                                />
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
+                                </Show>
                             </div>
                         }.into_any()
                     };
@@ -503,13 +564,33 @@ fn PlaylistDetail(liked: bool) -> impl IntoView {
                                             source_kind="playlist".to_string()
                                             source_id=pid
                                             source_path=source_path.clone()
+                                            play_mode="playlist".to_string()
                                         />
                                     }.into_any()
                                 }
                             }}
                             <div class="load-more">
                                 <Show when=move || has_more.get() && search_keyword.get_trimmed_empty()>
-                                    <button class="button-two-tone grey" disabled=move || loading_more.get() on:click=move |_| load_more_sv.with_value(|f| f())>
+                                    <button
+                                        class="button-two-tone grey"
+                                        disabled=move || loading_more.get()
+                                        on:click=move |_| {
+                                            let ctx_more = ctx.clone();
+                                            spawn_local(async move {
+                                                load_more_chunks(
+                                                    ctx_more,
+                                                    playlist_state,
+                                                    tracks,
+                                                    loaded_count,
+                                                    total_tracks,
+                                                    has_more,
+                                                    loading_more,
+                                                    100,
+                                                )
+                                                .await;
+                                            });
+                                        }
+                                    >
                                         {move || if loading_more.get() { "加载中..." } else { "加载更多" }}
                                     </button>
                                 </Show>

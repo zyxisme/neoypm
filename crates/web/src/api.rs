@@ -411,6 +411,36 @@ pub async fn fetch_personalized(limit: u32) -> Result<Vec<Playlist>, String> {
     parse(arr)
 }
 
+/// Upstream `replaceRecommendResult`: special editorial playlists come back
+/// with placeholder names/covers from the recommendation endpoint; fetch the
+/// real detail so the cards match the playlist page.
+pub async fn enrich_special_playlists(list: &mut Vec<Playlist>) {
+    const SPECIAL: [i64; 4] = [3136952023, 2829883282, 2829816518, 2829896389];
+    let ids: Vec<i64> = list
+        .iter()
+        .filter(|p| SPECIAL.contains(&p.id))
+        .map(|p| p.id)
+        .collect();
+    for id in ids {
+        if let Ok(detail) = fetch_playlist(id).await {
+            if let Some(item) = list.iter_mut().find(|p| p.id == id) {
+                if !detail.name.is_empty() {
+                    item.name = detail.name;
+                }
+                if detail.cover_img_url.is_some() {
+                    item.cover_img_url = detail.cover_img_url;
+                }
+                if detail.pic_url.is_some() {
+                    item.pic_url = detail.pic_url;
+                }
+                if detail.cover_url.is_some() {
+                    item.cover_url = detail.cover_url;
+                }
+            }
+        }
+    }
+}
+
 pub async fn fetch_daily_recommend_playlists() -> Result<Vec<Playlist>, String> {
     let v = api_ok("/recommend/resource", &[]).await?;
     let arr = v

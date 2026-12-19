@@ -7,6 +7,64 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use shared::UserProfile;
 
+fn native_alert(message: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.alert_with_message(message);
+    }
+}
+
+/// Render the NetEase QR login URL as an SVG data URL, matching upstream's
+/// blue-on-transparent QRCode.toString() output.
+fn make_qr_svg(url: &str) -> Option<String> {
+    use qrcode::render::svg;
+    let code = qrcode::QrCode::new(url.as_bytes()).ok()?;
+    let svg_xml = code
+        .render::<svg::Color>()
+        .min_dimensions(192, 192)
+        .dark_color(svg::Color("#335eea"))
+        .light_color(svg::Color("#00000000"))
+        .quiet_zone(false)
+        .build();
+    Some(format!(
+        "data:image/svg+xml;utf8,{}",
+        crate::api::encode_component(&svg_xml)
+    ))
+}
+
+fn valid_email(email: &str) -> bool {
+    // Same expression as upstream validateEmail.
+    let mut parts = email.split('@');
+    let Some(local) = parts.next() else {
+        return false;
+    };
+    let Some(domain) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
+        return false;
+    }
+    if local
+        .chars()
+        .any(|c| c.is_whitespace() || "<>[](),;:\"".contains(c))
+    {
+        return false;
+    }
+    if domain.starts_with('[') && domain.ends_with(']') {
+        let inner = &domain[1..domain.len() - 1];
+        let octets: Vec<&str> = inner.split('.').collect();
+        return octets.len() == 4 && octets.iter().all(|o| o.parse::<u8>().is_ok());
+    }
+    let mut labels = domain.split('.');
+    let mut last = "";
+    for label in labels.by_ref() {
+        if label.is_empty() || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return false;
+        }
+        last = label;
+    }
+    last.len() >= 2
+}
+
 #[component]
 pub fn LoginPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -106,8 +164,10 @@ pub fn LoginAccountPage() -> impl IntoView {
                                 if !live!() {
                                     return None;
                                 }
-                                if !img.is_empty() {
-                                    qr_image.set(img);
+                                let rendered =
+                                    make_qr_svg(&url).or_else(|| (!img.is_empty()).then_some(img));
+                                if let Some(image) = rendered {
+                                    qr_image.set(image);
                                 }
                                 if url.is_empty() {
                                     set_info("二维码生成失败".to_string());
@@ -126,7 +186,7 @@ pub fn LoginAccountPage() -> impl IntoView {
 
             let mut key = fetch_qr().await.unwrap_or_default();
             while live!() {
-                TimeoutFuture::new(1500).await;
+                TimeoutFuture::new(1000).await;
                 if !live!() {
                     break;
                 }
@@ -192,7 +252,7 @@ pub fn LoginAccountPage() -> impl IntoView {
             let ph = phone.get_untracked();
             let pw = password.get_untracked();
             if cc.trim().is_empty() || ph.trim().is_empty() || pw.is_empty() {
-                ctx.toast("国家区号、手机号或密码不正确");
+                native_alert("国家区号或手机号不正确");
                 return;
             }
             processing.set(true);
@@ -215,7 +275,7 @@ pub fn LoginAccountPage() -> impl IntoView {
                     },
                     Err(e) => {
                         processing.set(false);
-                        ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));
+                        native_alert(&format!("发生错误，请检查你的账号密码是否正确\n{e}"));
                     }
                 }
             });
@@ -231,8 +291,8 @@ pub fn LoginAccountPage() -> impl IntoView {
             }
             let em = email.get_untracked();
             let pw = password.get_untracked();
-            if em.trim().is_empty() || pw.is_empty() || !em.contains('@') {
-                ctx.toast("邮箱或密码不正确");
+            if em.trim().is_empty() || pw.is_empty() || !valid_email(em.trim()) {
+                native_alert("邮箱不正确");
                 return;
             }
             processing.set(true);
@@ -254,7 +314,7 @@ pub fn LoginAccountPage() -> impl IntoView {
                     },
                     Err(e) => {
                         processing.set(false);
-                        ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));
+                        native_alert(&format!("发生错误，请检查你的账号密码是否正确\n{e}"));
                     }
                 }
             });
@@ -399,7 +459,7 @@ pub fn LoginAccountPage() -> impl IntoView {
                     <div class="notice">
                         "YesPlayMusic 承诺不会保存你的任何账号信息到云端。"<br />
                         "你的密码会在本地进行 MD5 加密后再传输到网易云 API。"<br />
-                        "YesPlayMusic 并非网易官方站点，输入账号信息前请慎重考虑。你也可以前往 "
+                        "YesPlayMusic 并非网易云官方网站，输入账号信息前请慎重考虑。 你也可以前往 "
                         <a href="https://github.com/qier222/YesPlayMusic" target="_blank" rel="noreferrer">
                             "YesPlayMusic 的 GitHub 源代码仓库"
                         </a>

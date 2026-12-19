@@ -276,7 +276,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     src: document.querySelector('.qr-code-container img')?.src || '',
     status: document.querySelector('.qr-code-info')?.textContent || ''
   })`);
-  expect(loginInfo.img && loginInfo.src.startsWith('data:image/png;base64'), 'QR image generated as data URL');
+  expect(loginInfo.img && loginInfo.src.startsWith('data:image/'), 'QR image generated as data URL');
   expect(loginInfo.status.includes('扫码') || loginInfo.status.includes('等待'), `QR polling active (${loginInfo.status})`);
   await shot('10-login');
 

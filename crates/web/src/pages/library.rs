@@ -281,6 +281,7 @@ pub fn LibraryPage() -> impl IntoView {
                                     source_kind="playlist".to_string()
                                     source_id=liked_playlist_id
                                     source_path="/library/liked-songs".to_string()
+                                    play_mode="playlist".to_string()
                                 />
                             }}
                         </div>

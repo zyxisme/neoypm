@@ -21,3 +21,4 @@ web-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 md-5 = "0.10"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }

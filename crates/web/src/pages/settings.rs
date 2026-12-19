@@ -153,7 +153,6 @@ pub fn SettingsPage() -> impl IntoView {
         move |ev| {
             let value = event_target_value(&ev);
             update_settings(&|s| s.lang = value.clone());
-            ctx_sv.with_value(|ctx| ctx.toast("语言设置已保存"));
         }
     };
     let music_lang_change = {
@@ -168,7 +167,13 @@ pub fn SettingsPage() -> impl IntoView {
         move |ev| {
             let value = event_target_value(&ev);
             update_settings(&|s| s.music_quality = value.clone());
-            ctx_sv.with_value(|ctx| ctx.toast("音质设置已更新"));
+        }
+    };
+    let download_quality_change = {
+        let update_settings = update_settings.clone();
+        move |ev| {
+            let value = event_target_value(&ev);
+            update_settings(&|s| s.download_quality = value.clone());
         }
     };
     let lyrics_bg_change = {
@@ -203,7 +208,12 @@ pub fn SettingsPage() -> impl IntoView {
                                     <div class="nickname">{nickname}</div>
                                     <div class="extra-info">
                                         {if vip {
-                                            view! { <span class="vip"><span class="text">"黑胶VIP"</span></span> }.into_any()
+                                            view! {
+                                                <span class="vip">
+                                                    <img class="cvip" src="/img/cvip.png" alt="" />
+                                                    <span class="text">"黑胶VIP"</span>
+                                                </span>
+                                            }.into_any()
                                         } else {
                                             view! { <span class="text">{signature}</span> }.into_any()
                                         }}
@@ -218,7 +228,6 @@ pub fn SettingsPage() -> impl IntoView {
                                         spawn_local(async move {
                                             let _ = api::logout().await;
                                             ctx2.clear_login();
-                                            ctx2.toast("已退出登录");
                                             nav("/", Default::default());
                                         });
                                     });
@@ -492,6 +501,21 @@ pub fn SettingsPage() -> impl IntoView {
 
                 <h3>"下载"</h3>
                 <div class="item">
+                    <div class="left"><div class="title">"下载默认音质"</div></div>
+                    <div class="right">
+                        <select
+                            prop:value=move || settings.get().download_quality
+                            on:change=download_quality_change
+                        >
+                            <option value="128000">"普通 - 128Kbps"</option>
+                            <option value="192000">"较高 - 192Kbps"</option>
+                            <option value="320000">"极高 - 320Kbps"</option>
+                            <option value="flac">"无损 - FLAC"</option>
+                            <option value="999000">"Hi-Res"</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="item">
                     <div class="left">
                         <div class="title">"优先播放已下载的歌曲"</div>
                     </div>
@@ -517,18 +541,6 @@ pub fn SettingsPage() -> impl IntoView {
                     let ctx_dl = ctx_sv.with_value(|ctx| ctx.clone());
                     view! { <DownloadsPanel ctx=ctx_dl /> }.into_any()
                 }}
-
-                <div class="item">
-                    <div class="left"><div class="title">"本地数据"</div></div>
-                    <div class="right">
-                        <button on:click=move |_| {
-                            util::storage_remove("neoypm.settings");
-                            util::storage_remove("neoypm.player");
-                            util::storage_remove("player");
-                            ctx_sv.with_value(|ctx| ctx.toast("已清除本地播放数据"));
-                        }>"清除播放数据"</button>
-                    </div>
-                </div>
 
                 <div class="footer">
                     <p class="author">"MADE BY "<a href="http://github.com/qier222" target="_blank" rel="noreferrer">"QIER222"</a></p>

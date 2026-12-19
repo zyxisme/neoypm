@@ -74,6 +74,10 @@ pub fn AlbumPage() -> impl IntoView {
         }
     });
     let show_desc = RwSignal::new(false);
+    Effect::new(move |_| {
+        crate::util::lock_main_scroll(show_desc.get());
+    });
+    on_cleanup(move || crate::util::lock_main_scroll(false));
 
     view! {
         <div class="album-page">
@@ -191,25 +195,57 @@ pub fn AlbumPage() -> impl IntoView {
                                         source_kind="album".to_string()
                                         source_id=album_id
                                         source_path=format!("/album/{album_id}")
+                                        play_mode="album".to_string()
                                     />
                                 </div>
                             }
                         })
                         .collect_view();
 
-                    let more_items: Vec<RowItem> = more_res
-                        .get()
-                        .and_then(|r| r.ok())
-                        .map(|list| {
-                            list.into_iter()
-                                .filter(|a| a.id != album_id)
-                                .take(5)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|a| RowItem::album(a, "albumType+releaseYear"))
-                        .collect();
+                    // Upstream `filteredMoreAlbums`: prefer full albums, fall
+                    // back to EPs when the artist has no other album, then
+                    // fill with the rest; cap at 5.
+                    let more_items: Vec<RowItem> = {
+                        let all = more_res
+                            .get()
+                            .and_then(|r| r.ok())
+                            .unwrap_or_default();
+                        let others: Vec<shared::Album> = all
+                            .into_iter()
+                            .filter(|a| a.id != album_id)
+                            .collect();
+                        let real: Vec<shared::Album> = others
+                            .iter()
+                            .filter(|a| a.kind == "专辑")
+                            .cloned()
+                            .collect();
+                        let eps: Vec<shared::Album> = others
+                            .iter()
+                            .filter(|a| {
+                                a.kind == "EP"
+                                    || (a.kind == "EP/Single" && a.size.unwrap_or(0) > 1)
+                            })
+                            .cloned()
+                            .collect();
+                        let rest: Vec<shared::Album> = others
+                            .iter()
+                            .filter(|a| {
+                                !real.iter().any(|r| r.id == a.id)
+                                    && !eps.iter().any(|e| e.id == a.id)
+                            })
+                            .cloned()
+                            .collect();
+                        let ordered: Vec<shared::Album> = if real.is_empty() {
+                            eps.into_iter().chain(rest).collect()
+                        } else {
+                            real.into_iter().chain(rest).collect()
+                        };
+                        ordered
+                            .into_iter()
+                            .take(5)
+                            .map(|a| RowItem::album(&a, "albumType+releaseYear"))
+                            .collect()
+                    };
                     let show_more = !more_items.is_empty();
                     let artist_link = artist_id_val;
 

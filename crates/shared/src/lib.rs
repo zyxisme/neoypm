@@ -701,8 +701,18 @@ impl Mv {
 }
 
 pub fn format_duration(ms: i64) -> String {
-    let total = (ms.max(0) / 1000) as u64;
-    format!("{:02}:{:02}", total / 60, total % 60)
+    if ms <= 0 {
+        return String::new();
+    }
+    let total = (ms / 1000) as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours != 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 pub fn format_track_time(seconds: f64) -> String {
@@ -723,23 +733,33 @@ pub fn format_count(n: i64) -> String {
     }
 }
 
-pub fn format_play_count(n: i64) -> String {
-    if n >= 100_000_000 {
-        let value = n as f64 / 100_000_000.0;
+/// Mirrors YesPlayMusic's zh-CN `formatPlayCount` filter (floor at fixed
+/// precision depending on magnitude).
+pub fn format_play_count(count: i64) -> String {
+    if count <= 0 {
+        return String::new();
+    }
+    if count > 100_000_000 {
+        let value = ((count as f64 / 100_000_000.0) * 100.0).floor() / 100.0;
         format!("{}亿", trim_float(value))
-    } else if n >= 10_000 {
-        let value = n as f64 / 10_000.0;
+    } else if count > 100_000 {
+        let value = ((count as f64 / 10_000.0) * 10.0).floor() / 10.0;
+        format!("{}万", trim_float(value))
+    } else if count > 10_000 {
+        let value = ((count as f64 / 10_000.0) * 100.0).floor() / 100.0;
         format!("{}万", trim_float(value))
     } else {
-        n.to_string()
+        count.to_string()
     }
 }
 
 fn trim_float(value: f64) -> String {
-    if (value * 10.0).fract() == 0.0 {
+    if (value * 100.0).fract().abs() < f64::EPSILON {
         format!("{value:.0}")
-    } else {
+    } else if (value * 10.0).fract().abs() < f64::EPSILON {
         format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
     }
 }
 

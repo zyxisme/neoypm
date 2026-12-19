@@ -114,47 +114,45 @@ pub fn SearchPage() -> impl IntoView {
                 a || b
             }>
                 <div class="row">
-                    <div class="artists">
-                        {move || {
-                            let list = artists.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
-                            let kw = keywords.get();
-                            if list.is_empty() {
-                                return view! { <div></div> }.into_any();
-                            }
-                            let items: Vec<RowItem> = list.iter().take(3).map(RowItem::artist).collect();
-                            view! {
-                                <div class="section-title">
-                                    <span>"艺人"</span>
-                                    <A href=format!("/search/{}/artists", api::encode_component(&kw))>"查看全部"</A>
-                                </div>
-                                <CoverRow items=items kind="artist".to_string() column_number=3 gap="34px 24px".to_string() />
-                            }.into_any()
-                        }}
-                    </div>
-                    <div class="albums">
-                        {move || {
-                            let list = albums.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
-                            let kw = keywords.get();
-                            if list.is_empty() {
-                                return view! { <div></div> }.into_any();
-                            }
-                            let items: Vec<RowItem> = list.iter().take(3).map(|a| RowItem::album(a, "artist")).collect();
-                            view! {
-                                <div class="section-title">
-                                    <span>"专辑"</span>
-                                    <A href=format!("/search/{}/albums", api::encode_component(&kw))>"查看全部"</A>
-                                </div>
-                                <CoverRow
-                                    items=items
-                                    kind="album".to_string()
-                                    column_number=3
-                                    gap="34px 24px".to_string()
-                                    sub_text_font_size="14px".to_string()
-                                    play_button_size=26
-                                />
-                            }.into_any()
-                        }}
-                    </div>
+                    <Show when=move || artists.get().and_then(|r| r.ok()).map(|(v, _)| !v.is_empty()).unwrap_or(false)>
+                        <div class="artists">
+                            {move || {
+                                let list = artists.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
+                                let kw = keywords.get();
+                                let items: Vec<RowItem> = list.iter().take(3).map(RowItem::artist).collect();
+                                view! {
+                                    <div class="section-title">
+                                        <span>"艺人"</span>
+                                        <A href=format!("/search/{}/artists", api::encode_component(&kw))>"查看全部"</A>
+                                    </div>
+                                    <CoverRow items=items kind="artist".to_string() column_number=3 gap="34px 24px".to_string() />
+                                }.into_any()
+                            }}
+                        </div>
+                    </Show>
+                    <Show when=move || albums.get().and_then(|r| r.ok()).map(|(v, _)| !v.is_empty()).unwrap_or(false)>
+                        <div class="albums">
+                            {move || {
+                                let list = albums.get().and_then(|r| r.ok()).map(|(v, _)| v).unwrap_or_default();
+                                let kw = keywords.get();
+                                let items: Vec<RowItem> = list.iter().take(3).map(|a| RowItem::album(a, "artist")).collect();
+                                view! {
+                                    <div class="section-title">
+                                        <span>"专辑"</span>
+                                        <A href=format!("/search/{}/albums", api::encode_component(&kw))>"查看全部"</A>
+                                    </div>
+                                    <CoverRow
+                                        items=items
+                                        kind="album".to_string()
+                                        column_number=3
+                                        gap="34px 24px".to_string()
+                                        sub_text_font_size="14px".to_string()
+                                        play_button_size=26
+                                    />
+                                }.into_any()
+                            }}
+                        </div>
+                    </Show>
                 </div>
             </Show>
 

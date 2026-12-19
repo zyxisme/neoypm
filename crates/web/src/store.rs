@@ -24,13 +24,6 @@ impl RepeatMode {
             Self::One => Self::Off,
         }
     }
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Off => "循环播放",
-            Self::On => "循环播放",
-            Self::One => "单曲循环",
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
@@ -86,7 +79,7 @@ pub struct PlayerUi {
 }
 
 fn default_volume() -> f64 {
-    0.8
+    1.0
 }
 
 impl Default for PlayerUi {
@@ -154,6 +147,9 @@ pub struct Settings {
     pub music_language: String,
     #[serde(default = "default_quality")]
     pub music_quality: String,
+    /// Quality used when downloading songs for offline playback.
+    #[serde(default = "default_quality")]
+    pub download_quality: String,
     #[serde(default = "default_lyric_font_size")]
     pub lyric_font_size: u32,
     #[serde(default = "default_true")]
@@ -219,6 +215,7 @@ impl Default for Settings {
             theme_color: default_theme_color(),
             music_language: default_music_language(),
             music_quality: default_quality(),
+            download_quality: default_quality(),
             lyric_font_size: default_lyric_font_size(),
             show_playlists_by_apple_music: true,
             sub_title_default: false,
@@ -654,6 +651,17 @@ impl Settings {
                 } else if let Some(q) = value.get("musicQuality").and_then(|v| v.as_str()) {
                     settings.music_quality = q.to_string();
                 }
+                // Older settings only stored the playback quality; use it as
+                // the initial download quality so existing users keep their
+                // previous behaviour until they change it explicitly.
+                if value.get("downloadQuality").is_none() {
+                    settings.download_quality = settings.music_quality.clone();
+                }
+                if let Some(q) = value.get("downloadQuality").and_then(|v| v.as_i64()) {
+                    settings.download_quality = q.to_string();
+                } else if let Some(q) = value.get("downloadQuality").and_then(|v| v.as_str()) {
+                    settings.download_quality = q.to_string();
+                }
                 if let Some(v) = value.get("lyricsBackground") {
                     settings.lyrics_background = match v {
                         serde_json::Value::Bool(true) => "on".to_string(),
@@ -772,6 +780,10 @@ impl Settings {
 
     pub fn quality_br(&self) -> &'static str {
         util::quality_br(&self.music_quality)
+    }
+
+    pub fn download_quality_br(&self) -> &'static str {
+        util::quality_br(&self.download_quality)
     }
 }
 
@@ -984,7 +996,7 @@ impl AppCtx {
         self.toasts.update(|list| list.push(ToastItem { id, text }));
         let toasts = self.toasts;
         spawn_local(async move {
-            TimeoutFuture::new(2600).await;
+            TimeoutFuture::new(3200).await;
             toasts.update(|list| list.retain(|t| t.id != id));
         });
     }

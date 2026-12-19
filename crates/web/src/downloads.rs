@@ -370,7 +370,11 @@ async fn perform_download(
     _owner: &str,
 ) -> Result<(), DownloadError> {
     let signal = abort.map(|a| a.signal());
-    let br = ctx.settings.get_untracked().quality_br().to_string();
+    let br = ctx
+        .settings
+        .get_untracked()
+        .download_quality_br()
+        .to_string();
     let url_value = match api::fetch_song_url_value(song_id, &br).await {
         Ok(value) => value,
         Err(e) => return Err(DownloadError::Other(e)),
@@ -799,6 +803,18 @@ pub fn remove_downloads(ctx: &AppCtx, song_ids: Vec<i64>) {
 /// Remove one downloaded song from the cache.
 pub fn remove_download(ctx: &AppCtx, song_id: i64) {
     remove_downloads(ctx, vec![song_id]);
+}
+
+/// Ask the user before deleting one downloaded song (upstream confirm style).
+pub fn confirm_remove_download(name: &str) -> bool {
+    let message = if name.trim().is_empty() {
+        "确定要删除这首已下载的歌曲吗？".to_string()
+    } else {
+        format!("确定要删除已下载的歌曲 {name}？")
+    };
+    web_sys::window()
+        .and_then(|w| w.confirm_with_message(&message).ok())
+        .unwrap_or(false)
 }
 
 /// Delete every downloaded song.

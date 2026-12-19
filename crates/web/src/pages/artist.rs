@@ -76,6 +76,10 @@ pub fn ArtistPage() -> impl IntoView {
     });
     let show_more_pop = RwSignal::new(false);
     let show_desc = RwSignal::new(false);
+    Effect::new(move |_| {
+        crate::util::lock_main_scroll(show_desc.get());
+    });
+    on_cleanup(move || crate::util::lock_main_scroll(false));
 
     view! {
         <div class="artist-page">
@@ -131,10 +135,7 @@ pub fn ArtistPage() -> impl IntoView {
                         spawn_local(async move {
                             let now = !followed.get_untracked();
                             match api::follow_artist(artist_id, now).await {
-                                Ok(_) => {
-                                    followed.set(now);
-                                    ctx2.toast(if now { "已关注" } else { "已取消关注" });
-                                }
+                                Ok(_) => followed.set(now),
                                 Err(e) => ctx2.toast(format!("操作失败：{e}")),
                             }
                         });

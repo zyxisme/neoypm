@@ -11,7 +11,7 @@ mod player;
 mod store;
 mod util;
 
-use crate::components::{ContextMenuHost, ModalsHost, Navbar, PlayerBar, ToastHost};
+use crate::components::{ContextMenuHost, ModalsHost, Navbar, PlayerBar, Scrollbar, ToastHost};
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::use_location;
@@ -70,23 +70,35 @@ fn App() -> impl IntoView {
         }
     });
 
-    // Keyboard shortcut: Space toggles play/pause (unless typing in an input).
+    // Keyboard shortcuts matching upstream: Space toggles play/pause (unless
+    // typing in an input or on the MV page); media keys control playback.
     let ctx_keyboard = ctx.clone();
     let key_closure =
         Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
-            if ev.code() != "Space" {
-                return;
-            }
-            if let Some(target) = ev.target() {
-                if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
-                    let tag = el.tag_name();
-                    if tag == "INPUT" || tag == "TEXTAREA" || el.is_content_editable() {
+            let pathname = web_sys::window()
+                .and_then(|w| w.location().pathname().ok())
+                .unwrap_or_default();
+            match ev.code().as_str() {
+                "Space" => {
+                    if let Some(target) = ev.target() {
+                        if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                            let tag = el.tag_name();
+                            if tag == "INPUT" || tag == "TEXTAREA" || el.is_content_editable() {
+                                return;
+                            }
+                        }
+                    }
+                    if pathname.starts_with("/mv") {
                         return;
                     }
+                    ev.prevent_default();
+                    player::toggle_play(&ctx_keyboard);
                 }
+                "MediaPlayPause" => player::toggle_play(&ctx_keyboard),
+                "MediaTrackPrevious" => player::play_prev(&ctx_keyboard),
+                "MediaTrackNext" => player::play_next(&ctx_keyboard, true),
+                _ => {}
             }
-            ev.prevent_default();
-            player::toggle_play(&ctx_keyboard);
         });
     if let Some(window) = web_sys::window() {
         let _ = window
@@ -106,15 +118,15 @@ fn AppShell() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let location = use_location();
 
-    // Scroll main content to top on navigation and close context menus.
+    // Close context menus on navigation.
     Effect::new(move |_| {
         let _path = location.pathname.get();
         ctx.close_menu();
-        let _ = js_sys::eval("document.getElementById('main')?.scrollTo(0,0)");
     });
 
     view! {
         <div id="app">
+            <Scrollbar />
             <Navbar />
             <main id="main">
                 <Routes fallback=NotFoundPage>

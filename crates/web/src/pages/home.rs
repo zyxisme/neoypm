@@ -29,7 +29,7 @@ const APPLE_MUSIC: [(&str, i64, &str); 5] = [
     (
         "Bedtime Beats",
         5277778542,
-        "https://p2.music.126.net/hC0q2dGbOWHVfg4nkhIXPg==/109951165374965973.jpg",
+        "https://p2.music.126.net/hC0q2dGbOWHVfg4nkhIXPg==/109951165374881177.jpg",
     ),
 ];
 
@@ -59,17 +59,19 @@ pub fn HomePage() -> impl IntoView {
         let logged_in = ctx_recommended.is_account_logged_in();
         async move {
             let personalized = api::fetch_personalized(10).await.unwrap_or_default();
-            if logged_in {
+            let mut list: Vec<Playlist> = if logged_in {
                 let daily = api::fetch_daily_recommend_playlists()
                     .await
                     .unwrap_or_default();
                 let mut merged: Vec<Playlist> = daily;
                 merged.extend(personalized);
                 merged.truncate(10);
-                Ok::<_, String>(merged)
+                merged
             } else {
-                Ok::<_, String>(personalized)
-            }
+                personalized
+            };
+            api::enrich_special_playlists(&mut list).await;
+            Ok::<_, String>(list)
         }
     });
 

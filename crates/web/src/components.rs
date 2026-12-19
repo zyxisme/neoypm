@@ -3,11 +3,16 @@
 use crate::player;
 use crate::store::{AppCtx, MenuState, MenuTarget, PlaylistSource, TrackContext};
 use crate::util;
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate};
 use shared::{Album, ArtistRef, Mv, Playlist, Track, format_duration, format_play_count};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 // ---------------- primitives ----------------
 
@@ -40,6 +45,247 @@ pub fn PageLoading() -> impl IntoView {
     view! {
         <div class="page-loading">
             <Spinner />
+        </div>
+    }
+}
+
+// ---------------- Scrollbar ----------------
+
+thread_local! {
+    static SCROLL_POSITIONS: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+}
+
+fn main_element() -> Option<web_sys::HtmlElement> {
+    let document = web_sys::window()?.document()?;
+    document
+        .get_element_by_id("main")?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()
+}
+
+/// Routes whose scroll position is restored when navigating back (upstream
+/// `meta.savePosition`).
+fn saves_scroll_position(path: &str) -> bool {
+    path == "/"
+        || path == "/explore"
+        || path == "/library"
+        || path == "/next"
+        || path.starts_with("/artist/")
+}
+
+#[component]
+pub fn Scrollbar() -> impl IntoView {
+    let location = use_location();
+    let top = RwSignal::new(0.0_f64);
+    let thumb_height = RwSignal::new(0.0_f64);
+    let visible = RwSignal::new(false);
+    let active = RwSignal::new(false);
+    let dragging = RwSignal::new(false);
+    let drag_last_y = RwSignal::new(0.0_f64);
+    let hide_seq = RwSignal::new(0u64);
+
+    // Track #main scrolling, update the overlay thumb and remember positions.
+    Effect::new(move |_| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Some(main) = main_element() else {
+            return;
+        };
+        let on_scroll = Closure::<dyn FnMut()>::new(move || {
+            let Some(main) = main_element() else {
+                return;
+            };
+            let client_height = (main.client_height() - 128) as f64;
+            let scroll_height = (main.scroll_height() - 128) as f64;
+            if client_height <= 0.0 || scroll_height <= 0.0 {
+                return;
+            }
+            let scroll_top = main.scroll_top() as f64;
+            let mut t = (scroll_top / scroll_height) * client_height;
+            let mut h = (client_height / scroll_height) * client_height;
+            if h < 24.0 {
+                h = 24.0;
+            }
+            if t > client_height - h {
+                t = (client_height - h).max(0.0);
+            }
+            if t < 0.0 {
+                t = 0.0;
+            }
+            top.set(t);
+            thumb_height.set(h);
+            if client_height != h {
+                visible.set(true);
+            }
+            let path = web_sys::window()
+                .and_then(|w| w.location().pathname().ok())
+                .unwrap_or_default();
+            if saves_scroll_position(&path) {
+                SCROLL_POSITIONS.with(|m| {
+                    m.borrow_mut().insert(path, scroll_top);
+                });
+            }
+            let seq = hide_seq.get_untracked() + 1;
+            hide_seq.set(seq);
+            spawn_local(async move {
+                TimeoutFuture::new(4000).await;
+                if hide_seq.get_untracked() == seq
+                    && !active.get_untracked()
+                    && !dragging.get_untracked()
+                {
+                    visible.set(false);
+                }
+            });
+        });
+        let _ = main.add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
+        on_scroll.forget();
+
+        let on_move =
+            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
+                if !dragging.get_untracked() {
+                    return;
+                }
+                let Some(main) = main_element() else {
+                    return;
+                };
+                let client_height = (main.client_height() - 128) as f64;
+                let scroll_height = (main.scroll_height() - 128) as f64;
+                if client_height <= 0.0 || scroll_height <= 0.0 {
+                    return;
+                }
+                let y = ev.client_y() as f64;
+                let last = drag_last_y.get_untracked();
+                let offset = ((y - last) / client_height) * scroll_height;
+                if offset != 0.0 {
+                    let next = main.scroll_top() as f64 + offset;
+                    main.set_scroll_top(next.round() as i32);
+                }
+                drag_last_y.set(y);
+            });
+        let on_up =
+            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |_ev: web_sys::MouseEvent| {
+                if !dragging.get_untracked() {
+                    return;
+                }
+                dragging.set(false);
+                active.set(false);
+                if let Some(body) = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.body())
+                {
+                    let _ = body.style().set_property("user-select", "");
+                }
+            });
+        if let Some(document) = window.document() {
+            let _ = document
+                .add_event_listener_with_callback("mousemove", on_move.as_ref().unchecked_ref());
+            let _ = document
+                .add_event_listener_with_callback("mouseup", on_up.as_ref().unchecked_ref());
+        }
+        on_move.forget();
+        on_up.forget();
+    });
+
+    // Restore saved scroll position (or jump to top) after route changes.
+    Effect::new(move |_| {
+        let path = location.pathname.get();
+        spawn_local(async move {
+            TimeoutFuture::new(0).await;
+            let saved = if saves_scroll_position(&path) {
+                SCROLL_POSITIONS.with(|m| m.borrow().get(&path).copied())
+            } else {
+                None
+            };
+            if let Some(main) = main_element() {
+                main.set_scroll_top(saved.unwrap_or(0.0) as i32);
+            }
+            if let Some(saved) = saved {
+                if saved > 0.0 {
+                    TimeoutFuture::new(350).await;
+                    let still_same = web_sys::window()
+                        .and_then(|w| w.location().pathname().ok())
+                        .map(|p| p == path)
+                        .unwrap_or(false);
+                    if still_same {
+                        if let Some(main) = main_element() {
+                            if main.scroll_top() == 0 {
+                                main.set_scroll_top(saved as i32);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    let begin_drag = move |ev: web_sys::MouseEvent| {
+        ev.prevent_default();
+        dragging.set(true);
+        drag_last_y.set(ev.client_y() as f64);
+        active.set(true);
+        if let Some(body) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.body())
+        {
+            let _ = body.style().set_property("user-select", "none");
+        }
+    };
+    let thumb_enter = move |_| {
+        active.set(true);
+        visible.set(true);
+    };
+    let thumb_leave = move |_| {
+        active.set(false);
+        let seq = hide_seq.get_untracked() + 1;
+        hide_seq.set(seq);
+        spawn_local(async move {
+            TimeoutFuture::new(600).await;
+            if hide_seq.get_untracked() == seq
+                && !active.get_untracked()
+                && !dragging.get_untracked()
+            {
+                visible.set(false);
+            }
+        });
+    };
+    let track_click = move |ev: web_sys::MouseEvent| {
+        let y = ev.client_y() as f64;
+        let delta = if y < top.get_untracked() + 84.0 {
+            -256
+        } else {
+            256
+        };
+        let _ = js_sys::eval(&format!(
+            "(function(){{var m=document.getElementById('main');if(m)m.scrollBy({{top:{delta},behavior:'smooth'}});}})()"
+        ));
+    };
+    let thumb_click = move |ev: web_sys::MouseEvent| ev.stop_propagation();
+
+    view! {
+        <div
+            id="scrollbar"
+            class:on-drag=move || dragging.get()
+            style:display=move || if visible.get() { "" } else { "none" }
+            on:click=track_click
+        >
+            <div
+                id="thumbContainer"
+                class:active=move || active.get()
+                style=move || {
+                    format!(
+                        "transform:translateY({:.0}px);height:{:.0}px;",
+                        top.get(),
+                        thumb_height.get()
+                    )
+                }
+                on:mouseenter=thumb_enter
+                on:mouseleave=thumb_leave
+                on:mousedown=begin_drag
+                on:click=thumb_click
+            >
+                <div></div>
+            </div>
         </div>
     }
 }
@@ -464,6 +710,10 @@ pub fn TrackList(
     #[prop(optional)] queue_mode: bool,
     #[prop(optional)] queue_play: bool,
     #[prop(optional)] no_dblclick: bool,
+    /// `playlist` / `album`: double-clicking fetches the full source list
+    /// before starting playback (upstream `playPlaylistByID`/`playAlbumByID`).
+    #[prop(optional, into)]
+    play_mode: String,
 ) -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let kind = if kind.is_empty() {
@@ -494,6 +744,7 @@ pub fn TrackList(
         Memo::new(move |_| ctx.player.get().current.as_ref().map(|t| t.id).unwrap_or(0));
     let all_tracks = tracks.clone();
     let kind_for_rows = kind.clone();
+    let play_mode_for_rows = play_mode.clone();
     let rows = tracks
         .into_iter()
         .enumerate()
@@ -540,6 +791,10 @@ pub fn TrackList(
             let show_album = !is_album && !is_tracklist;
             let play_queue = all_tracks.clone();
             let source_for_row = list_source.clone();
+            let refetch_playlist = play_mode_for_rows == "playlist" && playlist_id != 0;
+            let refetch_album = play_mode_for_rows == "album" && playlist_id != 0;
+            let liked_path = source_path == "/library/liked-songs";
+            let unavailable_reason = track.reason.clone().unwrap_or_default();
             let play_now = {
                 let ctx_play = ctx_play.clone();
                 let source = source_for_row.clone();
@@ -547,6 +802,10 @@ pub fn TrackList(
                 move || {
                     if queue_play {
                         player::play_queued_track(&ctx_play, id);
+                    } else if refetch_playlist {
+                        player::play_playlist(&ctx_play, playlist_id, Some(id), liked_path);
+                    } else if refetch_album {
+                        player::play_album(&ctx_play, playlist_id, Some(id));
                     } else {
                         player::play_tracks(&ctx_play, play_queue.clone(), index, source.clone());
                     }
@@ -614,6 +873,7 @@ pub fn TrackList(
                     class:playing=move || is_playing()
                     class:focus=move || hover.get()
                     class:disable=move || !playable
+                    title=unavailable_reason.clone()
                     style=row_style
                     on:mouseenter=move |_| hover.set(true)
                     on:mouseleave=move |_| hover.set(false)
@@ -631,12 +891,12 @@ pub fn TrackList(
                     })}
                     {is_album.then(|| view! {
                         <div class="no">
-                            <Show when=move || hover.get() && !is_playing()>
+                            <Show when=move || hover.get() && playable && !is_playing()>
                                 <button on:click=play_btn.clone()>
                                     <Icon name="play" class="track-play-icon".to_string() />
                                 </button>
                             </Show>
-                            <Show when=move || !hover.get() && !is_playing()>
+                            <Show when=move || (!hover.get() || !playable) && !is_playing()>
                                 <span>{index + 1}</span>
                             </Show>
                             <Show when=move || is_playing()>
@@ -767,22 +1027,47 @@ pub fn FMCard() -> impl IntoView {
     let navigate = use_navigate();
     let tracks = ctx.personal_fm;
     let player_state = ctx.player;
+    let background = RwSignal::new(String::new());
+    let cover_token = RwSignal::new(0u64);
+    // Derive the card gradient from the current cover (upstream Vibrant).
+    Effect::new(move |_| {
+        let list = tracks.get();
+        let Some(track) = list.first().cloned() else {
+            background.set(String::new());
+            return;
+        };
+        let id = track.id;
+        let cover = track.cover_or_default(256);
+        let hue = (id.unsigned_abs() % 360) as i64;
+        background.set(format!(
+            "linear-gradient(to top left, hsl({hue}, 28%, 26%), hsl({}, 38%, 48%))",
+            (hue + 40) % 360
+        ));
+        let token = cover_token.get_untracked() + 1;
+        cover_token.set(token);
+        spawn_local(async move {
+            if let Some(palette) = crate::util::cover_palette(&cover).await {
+                if cover_token.get_untracked() == token {
+                    background.set(crate::util::gradient_from_base(palette.vibrant));
+                }
+            }
+        });
+    });
     let tracks_view = move || {
-        let track = tracks.get().into_iter().next();
-        let Some(track) = track else {
+        let list = tracks.get();
+        let Some(track) = list.first().cloned() else {
             return view! { <div class="fm"><div class="card-name">"私人FM"</div></div> }
                 .into_any();
         };
+        let next_cover = list
+            .get(1)
+            .map(|t| t.cover_or_default(512))
+            .unwrap_or_default();
         let album_id = track.album_id();
         let cover = track.cover_or_default(512);
         let name = track.name.clone();
         let artists = track.artist_refs().to_vec();
         let id = track.id;
-        let hue = (id.unsigned_abs() % 360) as i64;
-        let background = format!(
-            "linear-gradient(to top left, hsl({hue}, 28%, 26%), hsl({}, 38%, 48%))",
-            (hue + 40) % 360
-        );
         let nav_album = navigate.clone();
         let play_ctx = ctx.clone();
         let next_ctx = ctx.clone();
@@ -793,7 +1078,10 @@ pub fn FMCard() -> impl IntoView {
         };
         let is_this_fm_playing = Memo::new(move |_| is_playing());
         view! {
-            <div class="fm" style=format!("background:{background};") data-theme="dark">
+            <div class="fm" style=move || format!("background:{};", background.get()) data-theme="dark">
+                {(!next_cover.is_empty()).then(|| view! {
+                    <img src=next_cover style="display:none" loading="lazy" alt="" />
+                })}
                 <img
                     class="cover"
                     src=cover
@@ -913,15 +1201,18 @@ pub fn Navbar() -> impl IntoView {
     let on_input = move |ev| keywords.set(event_target_value(&ev));
     let on_keydown = {
         let navigate = navigate.clone();
+        let pathname = location.pathname;
         move |ev: web_sys::KeyboardEvent| {
             if ev.key() == "Enter" {
                 let kw = keywords.get_untracked();
-                if !kw.trim().is_empty() {
-                    navigate(
-                        &format!("/search/{}", crate::api::encode_component(kw.trim())),
-                        Default::default(),
-                    );
+                if kw.trim().is_empty() {
+                    return;
                 }
+                let target = format!("/search/{}", crate::api::encode_component(kw.trim()));
+                if pathname.get_untracked() == target {
+                    return;
+                }
+                navigate(&target, Default::default());
             }
         }
     };
@@ -996,6 +1287,10 @@ pub fn Navbar() -> impl IntoView {
 
 // ---------------- Player ----------------
 
+thread_local! {
+    static PLAYER_MOUSE_DOWN: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+}
+
 #[component]
 pub fn PlayerBar() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
@@ -1011,6 +1306,31 @@ pub fn PlayerBar() -> impl IntoView {
     };
     let body_ctx = ctx.clone();
     let nav_sv = StoredValue::new(navigate.clone());
+    let on_player_mousedown = move |ev: web_sys::MouseEvent| {
+        PLAYER_MOUSE_DOWN.with(|slot| {
+            *slot.borrow_mut() = ev.target().map(JsValue::from);
+        });
+    };
+    let on_player_click = {
+        let ctx_click = ctx.clone();
+        move |ev: web_sys::MouseEvent| {
+            let same = ev
+                .target()
+                .map(|t| {
+                    PLAYER_MOUSE_DOWN.with(|slot| {
+                        slot.borrow()
+                            .as_ref()
+                            .map(|down| js_sys::Object::is(&JsValue::from(t), down))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if same {
+                let next = !ctx_click.show_lyrics.get_untracked();
+                ctx_click.show_lyrics.set(next);
+            }
+        }
+    };
 
     view! {
         <Show when=visible>
@@ -1107,8 +1427,17 @@ pub fn PlayerBar() -> impl IntoView {
                 };
 
                 view! {
-                    <div class="player">
-                        <div class="progress-bar" class:nyancat=nyancat class:nyancat-stop=nyancat && !playing>
+                    <div
+                        class="player"
+                        on:mousedown=on_player_mousedown.clone()
+                        on:click=on_player_click.clone()
+                    >
+                        <div
+                            class="progress-bar"
+                            class:nyancat=nyancat
+                            class:nyancat-stop=nyancat && !playing
+                            on:click=|ev| ev.stop_propagation()
+                        >
                             <input
                                 type="range"
                                 class=progress_slider_class
@@ -1166,10 +1495,13 @@ pub fn PlayerBar() -> impl IntoView {
                                 <div class="container" on:click=|ev| ev.stop_propagation()>
                                     <Show
                                         when=move || !is_fm
-                                        fallback=|| view! {
-                                            <button class="button-icon" title="不喜欢" disabled=true>
-                                                <Icon name="thumbs-down" />
-                                            </button>
+                                        fallback=move || {
+                                            let ctx_fm = body_ctx.clone();
+                                            view! {
+                                                <button class="button-icon" title="不喜欢" on:click=move |_| player::move_to_fm_trash(&ctx_fm)>
+                                                    <Icon name="thumbs-down" />
+                                                </button>
+                                            }
                                         }
                                     >
                                         <button class="button-icon" title="上一首" on:click=move |_| player::play_prev(&ctx_prev)>
@@ -1315,13 +1647,7 @@ pub fn DownloadButton(ctx: AppCtx, song_id: i64) -> impl IntoView {
     });
     let click = move |_| {
         if downloaded.get_untracked() {
-            let confirmed = web_sys::window()
-                .and_then(|w| {
-                    w.confirm_with_message("确定要删除这首已下载的歌曲吗？")
-                        .ok()
-                })
-                .unwrap_or(false);
-            if confirmed {
+            if crate::downloads::confirm_remove_download("") {
                 crate::downloads::remove_download(&ctx, song_id);
             }
         } else if task.with(|t| t.is_none()) {
@@ -1407,21 +1733,61 @@ fn open_external(url: &str) {
 pub fn ContextMenuHost() -> impl IntoView {
     let ctx = use_context::<AppCtx>().expect("AppCtx");
     let navigate = use_navigate();
+    let menu_ref = NodeRef::<leptos::html::Div>::new();
+    let pos = RwSignal::new((0i32, 0i32));
+
+    // Lock background scrolling while the menu is open (upstream
+    // ContextMenu.openMenu commits enableScrolling=false).
+    Effect::new(move |_| {
+        let open = ctx.menu.get().is_some();
+        util::lock_main_scroll(open);
+    });
+    on_cleanup(move || util::lock_main_scroll(false));
+
+    // Clamp the menu inside the viewport using its measured size, leaving
+    // room for the player bar (upstream ContextMenu.setMenu).
+    Effect::new(move |_| {
+        let Some(menu) = ctx.menu.get() else {
+            return;
+        };
+        pos.set((menu.x, menu.y));
+        let ctx_measure = ctx.clone();
+        spawn_local(async move {
+            TimeoutFuture::new(0).await;
+            let Some(el) = menu_ref.get() else {
+                return;
+            };
+            let window = web_sys::window();
+            let window_w = window
+                .as_ref()
+                .and_then(|w| w.inner_width().ok())
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1280.0) as i32;
+            let window_h = window
+                .as_ref()
+                .and_then(|w| w.inner_height().ok())
+                .and_then(|v| v.as_f64())
+                .unwrap_or(800.0) as i32;
+            let menu_w = el.offset_width();
+            let menu_h = el.offset_height();
+            let height_offset = if ctx_measure.player.get_untracked().enabled {
+                64
+            } else {
+                0
+            };
+            let max_top = (window_h - menu_h - height_offset).max(0);
+            let max_left = (window_w - menu_w - 25).max(0);
+            let left = menu.x.min(max_left).max(0);
+            let top = menu.y.min(max_top).max(0);
+            pos.set((left, top));
+        });
+    });
+
     view! {
         {move || {
             let Some(menu) = ctx.menu.get() else {
                 return view! { <div></div> }.into_any();
             };
-            let window_w = web_sys::window()
-                .and_then(|w| w.inner_width().ok())
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1280.0) as i32;
-            let window_h = web_sys::window()
-                .and_then(|w| w.inner_height().ok())
-                .and_then(|v| v.as_f64())
-                .unwrap_or(800.0) as i32;
-            let left = menu.x.min((window_w - 260).max(0)).max(0);
-            let top = menu.y.min((window_h - 380).max(0)).max(0);
             let ctx_close = ctx.clone();
             let ctx_for_items = ctx.clone();
             let navigate_items = navigate.clone();
@@ -1466,13 +1832,11 @@ pub fn ContextMenuHost() -> impl IntoView {
                                             return;
                                         }
                                         let ctx2 = c.clone();
+                                        let nav_home = navigate_items.clone();
                                         spawn_local(async move {
                                             let _ = crate::api::logout().await;
                                             ctx2.clear_login();
-                                            ctx2.toast("已退出登录");
-                                            if let Some(w) = web_sys::window() {
-                                                let _ = w.location().set_href("/");
-                                            }
+                                            nav_home("/", Default::default());
                                         });
                                     }>
                                         <Icon name="logout" />"登出"
@@ -1499,6 +1863,9 @@ pub fn ContextMenuHost() -> impl IntoView {
                     let cloud_id = track.song_id.unwrap_or(track.id);
                     let remove_playlist = context.removable_playlist;
                     let remove_cloud = context.removable_cloud;
+                    let playlist_track_name = track_name.clone();
+                    let cloud_track_name = track_name.clone();
+                    let undownload_name = track_name.clone();
                     let playlist_id = context.playlist_id;
                     let queue_index = context.queue_index;
                     let downloaded = ctx_for_items.is_downloaded(track.id);
@@ -1544,7 +1911,9 @@ pub fn ContextMenuHost() -> impl IntoView {
                             {(!is_cloud && downloaded).then(|| view! {
                                 <div class="item" on:click=move |_| {
                                     c_undownload.close_menu();
-                                    crate::downloads::remove_download(&c_undownload, track_id);
+                                    if crate::downloads::confirm_remove_download(&undownload_name) {
+                                        crate::downloads::remove_download(&c_undownload, track_id);
+                                    }
                                 }>"删除下载"</div>
                             })}
                             {queue_index.map(|idx| {
@@ -1573,7 +1942,12 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 <div class="item" on:click=move |_| {
                                     c_remove_pl.close_menu();
                                     let confirmed = web_sys::window()
-                                        .and_then(|w| w.confirm_with_message("确定要从歌单删除这首歌？").ok())
+                                        .and_then(|w| {
+                                            w.confirm_with_message(&format!(
+                                                "确定要从歌单删除 {playlist_track_name}？"
+                                            ))
+                                            .ok()
+                                        })
                                         .unwrap_or(false);
                                     if !confirmed {
                                         return;
@@ -1615,7 +1989,12 @@ pub fn ContextMenuHost() -> impl IntoView {
                                 <div class="item" on:click=move |_| {
                                     c_remove_cloud.close_menu();
                                     let confirmed = web_sys::window()
-                                        .and_then(|w| w.confirm_with_message("确定要从云盘删除这首歌？").ok())
+                                        .and_then(|w| {
+                                            w.confirm_with_message(&format!(
+                                                "确定要从云盘删除 {cloud_track_name}？"
+                                            ))
+                                            .ok()
+                                        })
                                         .unwrap_or(false);
                                     if !confirmed {
                                         return;
@@ -1635,7 +2014,7 @@ pub fn ContextMenuHost() -> impl IntoView {
                         </>
                     }.into_any()
                 }
-                MenuTarget::Playlist { id, subscribed, is_own, .. } => {
+                MenuTarget::Playlist { id, name: menu_playlist_name, subscribed, is_own } => {
                     let c_sub = ctx_for_items.clone();
                     let c_search = ctx_for_items.clone();
                     let n_search = navigate_items.clone();
@@ -1661,7 +2040,15 @@ pub fn ContextMenuHost() -> impl IntoView {
                             }>{if subscribed { "从音乐库删除" } else { "保存到音乐库" }}</div>
                             <div class="item" on:click=move |_| {
                                 c_search.close_menu();
-                                n_search(&format!("/playlist/{id}?search=1"), Default::default());
+                                let loc = web_sys::window().map(|w| w.location());
+                                let path = loc.as_ref().and_then(|l| l.pathname().ok()).unwrap_or_default();
+                                let search = loc.as_ref().and_then(|l| l.search().ok()).unwrap_or_default();
+                                let is_open = path == format!("/playlist/{id}") && search.contains("search=1");
+                                if is_open {
+                                    n_search(&format!("/playlist/{id}"), Default::default());
+                                } else {
+                                    n_search(&format!("/playlist/{id}?search=1"), Default::default());
+                                }
                             }>"歌单内搜索"</div>
                             {is_own.then(|| view! {
                                 <div class="item" on:click=move |_| {
@@ -1675,8 +2062,14 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     if !require_account(&c_del) {
                                         return;
                                     }
+                                    let playlist_name = menu_playlist_name.clone();
                                     let confirmed = web_sys::window()
-                                        .and_then(|w| w.confirm_with_message("确定要删除这个歌单吗？").ok())
+                                        .and_then(|w| {
+                                            w.confirm_with_message(&format!(
+                                                "确定要删除歌单 {playlist_name}？"
+                                            ))
+                                            .ok()
+                                        })
                                         .unwrap_or(false);
                                     if !confirmed {
                                         return;
@@ -1685,10 +2078,14 @@ pub fn ContextMenuHost() -> impl IntoView {
                                     spawn_local(async move {
                                         match crate::api::delete_playlist(id).await {
                                             Ok(_) => {
-                                                ctx2.toast("已删除歌单");
+                                                ctx2.toast(format!(
+                                                    "已删除歌单 {playlist_name}"
+                                                ));
                                                 ctx2.reload_bump.update(|n| *n += 1);
                                                 if let Some(w) = web_sys::window() {
-                                                    let _ = w.location().set_href("/library");
+                                                    if let Some(history) = w.history().ok() {
+                                                        let _ = history.back();
+                                                    }
                                                 }
                                             }
                                             Err(e) => ctx2.toast(format!("删除失败：{e}")),
@@ -1789,7 +2186,11 @@ pub fn ContextMenuHost() -> impl IntoView {
                 <div class="menu-backdrop" on:mousedown=move |_| ctx_close.close_menu()>
                     <div
                         class="menu"
-                        style=format!("top:{top}px;left:{left}px;")
+                        node_ref=menu_ref
+                        style=move || {
+                            let (left, top) = pos.get();
+                            format!("top:{top}px;left:{left}px;")
+                        }
                         on:mousedown=|ev| ev.stop_propagation()
                     >
                         {items}
@@ -1894,7 +2295,7 @@ pub fn ModalsHost() -> impl IntoView {
                     })
                     .collect_view();
                 Some(view! {
-                    <div class="shade" on:click=move |_| c_shade.modals.update(|m| m.add_track_playlist_show = false)>
+                    <div class="shade" on:click=move |_| { let _ = &c_shade; }>
                         <div class="modal add-track-to-playlist-modal" style="width:25vw;" on:click=|ev| ev.stop_propagation()>
                             <div class="header">
                                 <div class="title">"添加到歌单"</div>
@@ -1929,7 +2330,7 @@ pub fn ModalsHost() -> impl IntoView {
                 let c_close = ctx.clone();
                 let c_create = ctx.clone();
                 Some(view! {
-                    <div class="shade" on:click=move |_| c_shade.modals.update(|m| m.new_playlist_show = false)>
+                    <div class="shade" on:click=move |_| { let _ = &c_shade; }>
                         <div class="modal add-playlist-modal" style="width:25vw;" on:click=|ev| ev.stop_propagation()>
                             <div class="header">
                                 <div class="title">"新建歌单"</div>

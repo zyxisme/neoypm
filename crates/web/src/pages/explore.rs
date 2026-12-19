@@ -15,7 +15,7 @@ async fn load_category_page(
     match cat {
         "推荐歌单" => {
             let personalized = api::fetch_personalized(100).await.unwrap_or_default();
-            if ctx.is_account_logged_in() {
+            let mut list = if ctx.is_account_logged_in() {
                 let mut daily = api::fetch_daily_recommend_playlists()
                     .await
                     .unwrap_or_default();
@@ -25,10 +25,12 @@ async fn load_category_page(
                 let mut merged = daily;
                 merged.extend(personalized);
                 merged.truncate(100);
-                Ok((merged, false, 0, 0))
+                merged
             } else {
-                Ok((personalized, false, 0, 0))
-            }
+                personalized
+            };
+            api::enrich_special_playlists(&mut list).await;
+            Ok((list, false, 0, 0))
         }
         "排行榜" => {
             let list = api::fetch_toplist().await?;

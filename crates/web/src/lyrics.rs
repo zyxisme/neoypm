@@ -10,6 +10,8 @@ use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
 use shared::{Track, format_track_time};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 #[derive(Clone, PartialEq, Debug)]
 struct DisplayLine {
@@ -60,11 +62,87 @@ pub fn LyricsPage() -> impl IntoView {
     });
 
     let current_track = Memo::new(move |_| ctx.player.get().current.clone());
+    let bg_gradient = RwSignal::new(String::new());
+    let bg_token = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         let track_id = current_track.get().map(|t| t.id).unwrap_or(0);
         let _ = track_id;
         lyric_type.set("translation".to_string());
+    });
+
+    // Cover-derived gradient for the "on" lyrics background (upstream uses
+    // Vibrant's DarkMuted palette).
+    Effect::new(move |_| {
+        let mode = ctx.settings.get().lyrics_background;
+        let track = current_track.get();
+        if mode != "on" {
+            bg_gradient.set(String::new());
+            return;
+        }
+        let Some(track) = track else {
+            bg_gradient.set(String::new());
+            return;
+        };
+        let id = track.id;
+        bg_gradient.set(format!("background:{};", gradient_for(Some(&track))));
+        let cover = track.cover_or_default(256);
+        let token = bg_token.get_untracked() + 1;
+        bg_token.set(token);
+        spawn_local(async move {
+            if let Some(palette) = crate::util::cover_palette(&cover).await {
+                let still = current_track.get_untracked().map(|t| t.id).unwrap_or(0) == id;
+                if still && bg_token.get_untracked() == token {
+                    bg_gradient.set(format!(
+                        "background:{};",
+                        crate::util::gradient_from_base(palette.muted)
+                    ));
+                }
+            }
+        });
+    });
+
+    // Sync fullscreen state and support F11 like upstream.
+    {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            let on_change = Closure::<dyn FnMut()>::new(move || {
+                let is_fs = web_sys::window()
+                    .and_then(|w| w.document())
+                    .map(|d| d.fullscreen_element().is_some())
+                    .unwrap_or(false);
+                fullscreen.set(is_fs);
+            });
+            let _ = document.add_event_listener_with_callback(
+                "fullscreenchange",
+                on_change.as_ref().unchecked_ref(),
+            );
+            on_change.forget();
+            let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+                move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "F11" {
+                        ev.prevent_default();
+                        toggle_fullscreen(fullscreen);
+                    }
+                },
+            );
+            let _ = document
+                .add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref());
+            on_key.forget();
+        }
+    }
+
+    // Leaving the lyrics page exits fullscreen (upstream watch showLyrics).
+    Effect::new(move |_| {
+        if !ctx.show_lyrics.get() {
+            let is_fs = web_sys::window()
+                .and_then(|w| w.document())
+                .map(|d| d.fullscreen_element().is_some())
+                .unwrap_or(false);
+            if is_fs {
+                let _ = js_sys::eval("document.exitFullscreen&&document.exitFullscreen()");
+            }
+            fullscreen.set(false);
+        }
     });
 
     let lines = Memo::new(move |_| {
@@ -175,8 +253,7 @@ pub fn LyricsPage() -> impl IntoView {
                         }.into_any()
                     }
                     "on" => {
-                        let track = current_track.get();
-                        let style = format!("background:{};", gradient_for(track.as_ref()));
+                        let style = bg_gradient.get();
                         view! { <div class="gradient-background" style=style></div> }.into_any()
                     }
                     _ => view! { <span></span> }.into_any(),
@@ -343,7 +420,11 @@ pub fn LyricsPage() -> impl IntoView {
                                             </div>
                                         </div>
                                         <div class="buttons">
-                                            <button class="button-icon" title="喜欢" on:click=move |_| player::toggle_like(&ctx_like, track_id)>
+                                            <button
+                                                class="button-icon"
+                                                title=move || if liked.get() { "取消喜欢" } else { "喜欢" }
+                                                on:click=move |_| player::toggle_like(&ctx_like, track_id)
+                                            >
                                                 <Show when=move || liked.get() fallback=|| view! { <Icon name="heart" /> }>
                                                     <Icon name="heart-solid" />
                                                 </Show>
@@ -381,21 +462,26 @@ pub fn LyricsPage() -> impl IntoView {
                                     <span>{format_track_time(duration)}</span>
                                 </div>
                                 <div class="media-controls">
-                                    <button
-                                        class="button-icon"
-                                        class:active=repeat_mode != RepeatMode::Off
-                                        title=if repeat_mode == RepeatMode::One { "单曲循环" } else { "循环播放" }
-                                        on:click=move |_| player::cycle_repeat(&ctx_repeat)
-                                    >
-                                        <Icon name=repeat_icon />
-                                    </button>
+                                    <Show when=move || !is_fm fallback=|| view! { <span></span> }>
+                                        <button
+                                            class="button-icon"
+                                            class:active=repeat_mode != RepeatMode::Off
+                                            title=if repeat_mode == RepeatMode::One { "单曲循环" } else { "循环播放" }
+                                            on:click=move |_| player::cycle_repeat(&ctx_repeat)
+                                        >
+                                            <Icon name=repeat_icon />
+                                        </button>
+                                    </Show>
                                     <div class="middle">
                                         <Show
                                             when=move || !is_fm
-                                            fallback=|| view! {
-                                                <button class="button-icon" title="不喜欢">
-                                                    <Icon name="thumbs-down" />
-                                                </button>
+                                            fallback=move || {
+                                                let ctx_trash = ctx.clone();
+                                                view! {
+                                                    <button class="button-icon" title="不喜欢" on:click=move |_| player::move_to_fm_trash(&ctx_trash)>
+                                                        <Icon name="thumbs-down" />
+                                                    </button>
+                                                }
                                             }
                                         >
                                             <button class="button-icon" title="上一首" on:click=move |_| ctx_sv.with_value(|ctx| player::play_prev(ctx))>
@@ -444,6 +530,7 @@ pub fn LyricsPage() -> impl IntoView {
                     {move || {
                         let list = lines.get();
                         let active = active_index.get();
+                        let pure_music = list.iter().any(|l| l.primary.contains("纯音乐，请欣赏"));
                         let ctx_line = ctx.clone();
                         list.into_iter()
                             .enumerate()
@@ -463,13 +550,15 @@ pub fn LyricsPage() -> impl IntoView {
                                         class="line"
                                         class:highlight=is_highlight
                                         on:click=move |ev: web_sys::MouseEvent| {
-                                            if window_selection_empty() {
+                                            if window_selection_empty() && !pure_music {
                                                 player::seek(&ctx_click, time);
                                             }
                                             let _ = &ev;
                                         }
                                         on:dblclick=move |_| {
-                                            player::seek(&ctx_dbl, time);
+                                            if !pure_music {
+                                                player::seek(&ctx_dbl, time);
+                                            }
                                             if !ctx_dbl.player.get_untracked().playing {
                                                 player::resume(&ctx_dbl);
                                             }
@@ -510,16 +599,7 @@ pub fn LyricsPage() -> impl IntoView {
             <div
                 class="close-button"
                 style="left:24px;"
-                on:click=move |_| {
-                    let next = !fullscreen.get_untracked();
-                    fullscreen.set(next);
-                    let script = if next {
-                        "document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen()"
-                    } else {
-                        "document.exitFullscreen&&document.exitFullscreen()"
-                    };
-                    let _ = js_sys::eval(script);
-                }
+                on:click=move |_| toggle_fullscreen(fullscreen)
             >
                 <button>
                     {move || if fullscreen.get() {
@@ -538,4 +618,20 @@ fn window_selection_empty() -> bool {
         .and_then(|w| w.get_selection().ok().flatten())
         .map(|s| s.to_string().length() == 0)
         .unwrap_or(true)
+}
+
+fn toggle_fullscreen(fullscreen: RwSignal<bool>) {
+    let is_fs = web_sys::window()
+        .and_then(|w| w.document())
+        .map(|d| d.fullscreen_element().is_some())
+        .unwrap_or(false);
+    if is_fs {
+        let _ = js_sys::eval("document.exitFullscreen&&document.exitFullscreen()");
+        fullscreen.set(false);
+    } else {
+        let _ = js_sys::eval(
+            "document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen()",
+        );
+        fullscreen.set(true);
+    }
 }

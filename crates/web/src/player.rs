@@ -112,6 +112,84 @@ pub fn init_audio(ctx: &AppCtx) {
     }
     let settings = ctx.settings.get_untracked();
     player_el.set_volume(settings.volume.clamp(0.0, 1.0));
+    init_media_session(ctx);
+}
+
+fn media_session() -> Option<JsValue> {
+    let navigator = web_sys::window()?.navigator();
+    let session = js_sys::Reflect::get(&navigator, &JsValue::from_str("mediaSession")).ok()?;
+    if session.is_undefined() || session.is_null() {
+        return None;
+    }
+    Some(session)
+}
+
+#[derive(Clone, Copy)]
+enum MediaAction {
+    Play,
+    Pause,
+    Stop,
+    Prev,
+    Next,
+    SeekTo,
+    SeekBackward,
+    SeekForward,
+}
+
+/// Register OS media-key handlers (upstream `_initMediaSession`).
+fn init_media_session(ctx: &AppCtx) {
+    let Some(session) = media_session() else {
+        return;
+    };
+    let Ok(set_handler) = js_sys::Reflect::get(&session, &JsValue::from_str("setActionHandler"))
+        .and_then(|f| f.dyn_into::<js_sys::Function>())
+    else {
+        return;
+    };
+    let register = |action: &str, kind: MediaAction, ctx: AppCtx| {
+        let cb = Closure::<dyn FnMut(JsValue)>::new(move |details: JsValue| match kind {
+            MediaAction::Play => resume(&ctx),
+            MediaAction::Pause | MediaAction::Stop => pause(&ctx),
+            MediaAction::Prev => play_prev(&ctx),
+            MediaAction::Next => play_next(&ctx, true),
+            MediaAction::SeekTo => {
+                let t = js_sys::Reflect::get(&details, &JsValue::from_str("seekTime"))
+                    .ok()
+                    .and_then(|v| v.as_f64());
+                if let Some(t) = t {
+                    seek(&ctx, t);
+                }
+            }
+            MediaAction::SeekBackward => {
+                let offset = js_sys::Reflect::get(&details, &JsValue::from_str("seekOffset"))
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(10.0);
+                let now = ctx.player.get_untracked().time;
+                seek(&ctx, now - offset);
+            }
+            MediaAction::SeekForward => {
+                let offset = js_sys::Reflect::get(&details, &JsValue::from_str("seekOffset"))
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(10.0);
+                let now = ctx.player.get_untracked().time;
+                seek(&ctx, now + offset);
+            }
+        });
+        let cb_js: &JsValue = cb.as_ref().unchecked_ref();
+        let args = js_sys::Array::of2(&JsValue::from_str(action), cb_js);
+        let _ = js_sys::Reflect::apply(&set_handler, &session, &args);
+        cb.forget();
+    };
+    register("play", MediaAction::Play, ctx.clone());
+    register("pause", MediaAction::Pause, ctx.clone());
+    register("stop", MediaAction::Stop, ctx.clone());
+    register("previoustrack", MediaAction::Prev, ctx.clone());
+    register("nexttrack", MediaAction::Next, ctx.clone());
+    register("seekto", MediaAction::SeekTo, ctx.clone());
+    register("seekbackward", MediaAction::SeekBackward, ctx.clone());
+    register("seekforward", MediaAction::SeekForward, ctx.clone());
 }
 
 fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
@@ -138,6 +216,10 @@ fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
         &JsValue::from_str(&track.artist_names()),
     );
     set(&metadata, "album", &JsValue::from_str(&track.album_name()));
+    let duration = track.duration_ms() as f64 / 1000.0;
+    if duration > 0.0 {
+        set(&metadata, "length", &JsValue::from_f64(duration));
+    }
     set(&metadata, "artwork", &artwork);
     let _ = js_sys::Reflect::set(&session, &JsValue::from_str("metadata"), &metadata);
     let state = if playing { "playing" } else { "paused" };
@@ -146,7 +228,33 @@ fn update_media_session(ctx: &AppCtx, track: &Track, playing: bool) {
         &JsValue::from_str("playbackState"),
         &JsValue::from_str(state),
     );
-    let _ = ctx;
+    let player_state = ctx.player.get_untracked();
+    let actual_duration = if player_state.duration > 0.0 {
+        player_state.duration
+    } else {
+        duration
+    };
+    if actual_duration > 0.0 {
+        let pos = js_sys::Object::new();
+        set(&pos, "duration", &JsValue::from_f64(actual_duration));
+        set(&pos, "playbackRate", &JsValue::from_f64(1.0));
+        set(
+            &pos,
+            "position",
+            &JsValue::from_f64(player_state.time.clamp(0.0, actual_duration)),
+        );
+        if let Ok(func) = js_sys::Reflect::get(&session, &JsValue::from_str("setPositionState"))
+            && func.is_function()
+        {
+            if let Ok(func) = func.dyn_into::<js_sys::Function>() {
+                let _ = js_sys::Reflect::apply(
+                    &func,
+                    &session,
+                    &js_sys::Array::of1(&JsValue::from(pos)),
+                );
+            }
+        }
+    }
 }
 
 pub fn restore_player(ctx: &AppCtx) {
@@ -198,13 +306,7 @@ pub fn restore_player(ctx: &AppCtx) {
             p.volume = settings.volume;
             p.enabled = true;
         });
-        if let Some(track) = ctx.player.get_untracked().current {
-            util::set_document_title(&format!(
-                "{} · {} - YesPlayMusic",
-                track.name,
-                track.artist_names()
-            ));
-        }
+        util::set_document_title("YesPlayMusic");
     }
 }
 
@@ -242,11 +344,15 @@ pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
     ctx.lyrics.set(crate::store::LyricState::default());
     save_player_state(ctx);
     update_media_session(ctx, &track, false);
-    util::set_document_title(&format!(
-        "{} · {} - YesPlayMusic",
-        track.name,
-        track.artist_names()
-    ));
+    if autoplay {
+        util::set_document_title(&format!(
+            "{} · {} - YesPlayMusic",
+            track.name,
+            track.artist_names()
+        ));
+    } else {
+        util::set_document_title("YesPlayMusic");
+    }
 
     let ctx = ctx.clone();
     spawn_local(async move {
@@ -426,7 +532,6 @@ pub fn start_track(ctx: &AppCtx, track: Track, autoplay: bool) {
 
 fn prepare_list(player: &mut crate::store::PlayerUi, ids: Vec<i64>, start_id: i64) {
     player.list = ids;
-    player.play_next_list.clear();
     let start_index = player
         .list
         .iter()
@@ -800,13 +905,6 @@ pub fn play_prev(ctx: &AppCtx) {
     if state.is_personal_fm {
         return;
     }
-    if let Some(a) = audio() {
-        if a.current_time() > 3.0 {
-            a.set_current_time(0.0);
-            ctx.player.update(|p| p.time = 0.0);
-            return;
-        }
-    }
     let list = state.active_list().to_vec();
     if list.is_empty() {
         return;
@@ -905,6 +1003,7 @@ pub fn pause(ctx: &AppCtx) {
         let _ = a.pause();
     }
     ctx.player.update(|p| p.playing = false);
+    util::set_document_title("YesPlayMusic");
     if let Some(track) = ctx.player.get_untracked().current {
         update_media_session(ctx, &track, false);
     }
@@ -931,6 +1030,11 @@ pub fn resume(ctx: &AppCtx) {
                         p.enabled = true;
                     });
                     if let Some(track) = ctx.player.get_untracked().current {
+                        util::set_document_title(&format!(
+                            "{} · {} - YesPlayMusic",
+                            track.name,
+                            track.artist_names()
+                        ));
                         update_media_session(&ctx, &track, true);
                     }
                 }
@@ -981,7 +1085,7 @@ pub fn toggle_mute(ctx: &AppCtx) {
         if state.volume_before_mute > 0.0 {
             state.volume_before_mute
         } else {
-            0.8
+            1.0
         }
     } else {
         0.0
@@ -1001,7 +1105,6 @@ pub fn toggle_mute(ctx: &AppCtx) {
 pub fn cycle_repeat(ctx: &AppCtx) {
     let next = ctx.player.get_untracked().repeat_mode.next();
     ctx.player.update(|p| p.repeat_mode = next);
-    ctx.toast(next.label());
 }
 
 pub fn switch_shuffle(ctx: &AppCtx) {

@@ -6,6 +6,7 @@ use crate::store::{AppCtx, MenuState, MenuTarget, TrackContext};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
+use leptos_router::hooks::use_navigate;
 use shared::Track;
 use std::rc::Rc;
 
@@ -133,9 +134,7 @@ fn TasksSection(ctx: AppCtx) -> impl IntoView {
     view! {
         <Show when=move || !ctx.download_tasks.with(Vec::is_empty)>
             <div class="downloads-tasks">
-                <div class="section-head">
-                    <h2>"正在下载"</h2>
-                </div>
+                <h2 class="section-title">"正在下载"</h2>
                 {move || {
                     ctx.download_tasks
                         .get()
@@ -161,6 +160,7 @@ pub fn DownloadsPage() -> impl IntoView {
     let sort_key = RwSignal::new(SortKey::Date);
     let ascending = RwSignal::new(false);
     let query = RwSignal::new(String::new());
+    let search_focus = RwSignal::new(false);
     // Song ids ticked in multi-select mode.
     let selected = RwSignal::new(Vec::<i64>::new());
     let selecting = RwSignal::new(false);
@@ -223,7 +223,7 @@ pub fn DownloadsPage() -> impl IntoView {
         }
         let confirmed = web_sys::window()
             .and_then(|w| {
-                w.confirm_with_message(&format!("确定要删除选中的 {} 首下载吗？", ids.len()))
+                w.confirm_with_message(&format!("确定要删除选中的 {} 首已下载歌曲吗？", ids.len()))
                     .ok()
             })
             .unwrap_or(false);
@@ -266,74 +266,106 @@ pub fn DownloadsPage() -> impl IntoView {
 
     view! {
         <div class="downloads-page">
-            <div class="container">
-                <h1>"已下载"</h1>
-                <div class="downloads-toolbar">
-                    <span class="summary">
-                        {move || format!(
-                            "{} 首 · {} · 占用 {}",
-                            items.with(Vec::len),
-                            total_size.get(),
-                            cache::human_bytes(usage.get()),
-                        )}
-                    </span>
+            <h1>"已下载"</h1>
+            <div class="downloads-toolbar">
+                <span class="summary">
+                    {move || format!(
+                        "{} 首 · {} · 占用 {}",
+                        items.with(Vec::len),
+                        total_size.get(),
+                        cache::human_bytes(usage.get()),
+                    )}
+                </span>
+                <span class="buttons">
+                    <button
+                        class="button-two-tone blue"
+                        disabled=move || visible.with(Vec::is_empty)
+                        on:click=play_all
+                    >
+                        <Icon name="play" />"播放全部"
+                    </button>
+                    <button class="button-two-tone grey" on:click=toggle_selecting>
+                        {move || if selecting.get() { "完成" } else { "多选" }}
+                    </button>
+                </span>
+            </div>
+
+            <TasksSection ctx />
+
+            <Show when=move || selecting.get()>
+                <div class="downloads-batch">
+                    <label class="select-all">
+                        <input type="checkbox" prop:checked=all_visible_selected on:change=select_all_visible />
+                        <span>"全选"</span>
+                    </label>
+                    <span class="count">{move || format!("已选 {} 首", selected_count.get())}</span>
                     <span class="buttons">
-                        <button class="button-two-tone grey" on:click=toggle_selecting>
-                            {move || if selecting.get() { "完成" } else { "多选" }}
-                        </button>
-                        <button class="button-two-tone blue" disabled=move || visible.with(Vec::is_empty) on:click=play_all>
-                            <Icon name="play" />"播放全部"
-                        </button>
+                        <button
+                            class="button-two-tone grey"
+                            disabled=move || selected_count.get() == 0
+                            on:click=add_selected_to_queue
+                        >"添加到队列"</button>
+                        <button
+                            class="button-two-tone grey"
+                            disabled=move || selected_count.get() == 0
+                            on:click=remove_selected
+                        >"删除"</button>
                     </span>
                 </div>
+            </Show>
 
-                <TasksSection ctx />
-
-                <Show when=move || selecting.get()>
-                    <div class="downloads-batch">
-                        <label class="select-all">
-                            <input type="checkbox" prop:checked=all_visible_selected on:change=select_all_visible />
-                            <span>"全选"</span>
-                        </label>
-                        <span class="count">{move || format!("已选 {} 首", selected_count.get())}</span>
-                        <span class="buttons">
-                            <button disabled=move || selected_count.get() == 0 on:click=add_selected_to_queue>"添加到队列"</button>
-                            <button class="danger" disabled=move || selected_count.get() == 0 on:click=remove_selected>"删除"</button>
-                        </span>
-                    </div>
-                </Show>
-
-                <div class="downloads-search">
-                    <Icon name="search" />
-                    <input type="search" placeholder="搜索已下载的歌曲" prop:value=query on:input=search_input />
-                    <div class="sort">
-                        <span>"排序："</span>
-                        {SortKey::ALL.into_iter().map(|key| {
-                            let active = move || sort_key.get() == key;
-                            let arrow = move || if sort_key.get() == key && ascending.get() { " ↑" } else if sort_key.get() == key { " ↓" } else { "" };
-                            view! {
-                                <button class:active=active on:click=move |_| toggle_sort(key)>
-                                    {key.label()}{arrow}
-                                </button>
+            <div class="tabs-row">
+                <div class="tabs">
+                    {SortKey::ALL.into_iter().map(|key| {
+                        let active = move || sort_key.get() == key;
+                        let arrow = move || {
+                            if sort_key.get() != key {
+                                ""
+                            } else if ascending.get() {
+                                " ↑"
+                            } else {
+                                " ↓"
                             }
-                        }).collect_view()}
+                        };
+                        view! {
+                            <button class="tab" class:active=active on:click=move |_| toggle_sort(key)>
+                                {key.label()}{arrow}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="search-box">
+                    <div class="container" class:active=move || search_focus.get()>
+                        <Icon name="search" />
+                        <div class="input">
+                            <input
+                                type="search"
+                                placeholder=move || if search_focus.get() { "" } else { "搜索已下载的歌曲" }
+                                prop:value=query
+                                on:input=search_input
+                                on:focus=move |_| search_focus.set(true)
+                                on:blur=move |_| search_focus.set(false)
+                            />
+                        </div>
                     </div>
                 </div>
+            </div>
 
-                <Show when=move || !loaded.get()>
-                    <PageLoading />
-                </Show>
+            <Show when=move || !loaded.get()>
+                <PageLoading />
+            </Show>
 
-                <Show when=move || loaded.get() && visible.with(Vec::is_empty) && query.with(|q| q.trim().is_empty())>
-                    <div class="empty">
-                        "还没有下载的歌曲。在任意歌曲上右键选择“下载”，即可离线播放。"
-                    </div>
-                </Show>
-                <Show when=move || loaded.get() && visible.with(Vec::is_empty) && !query.with(|q| q.trim().is_empty())>
-                    <div class="empty">"没有找到匹配的歌曲"</div>
-                </Show>
+            <Show when=move || loaded.get() && visible.with(Vec::is_empty) && query.with(|q| q.trim().is_empty())>
+                <div class="empty-view">
+                    "还没有下载的歌曲。在任意歌曲上右键选择“下载”，即可离线播放。"
+                </div>
+            </Show>
+            <Show when=move || loaded.get() && visible.with(Vec::is_empty) && !query.with(|q| q.trim().is_empty())>
+                <div class="empty-view">"没有找到匹配的歌曲"</div>
+            </Show>
 
-                <div class="track-list downloads-list" class:selecting=move || selecting.get()>
+            <div class="track-list">
+                <div class="downloads-list" class:selecting=move || selecting.get()>
                     {move || {
                         // One shared queue for every row: each row plays the
                         // whole visible list starting at its own index.
@@ -363,9 +395,10 @@ pub fn DownloadsPage() -> impl IntoView {
     }
 }
 
-/// One downloaded song. Shows duration, quality, format and download time,
-/// links artists and album, supports right-click (the regular track menu)
-/// and the multi-select checkbox.
+/// One downloaded song, styled like the upstream playlist track row
+/// (`TrackListItem.vue`). Keeps the regular track context menu, like button
+/// and multi-select checkbox; extra download details sit inline with the
+/// artist line so the row columns stay identical to the original design.
 #[component]
 fn TrackRow(
     ctx: AppCtx,
@@ -391,12 +424,17 @@ fn TrackRow(
     let format = meta.format.to_uppercase();
     let size = meta.size_human();
     let downloaded_at = meta.downloaded_at_human();
+    let meta_title = format!("{quality} · {format} · {size} · {downloaded_at}");
+    let meta_inline = format!(" · {quality} · {size} · {downloaded_at}");
     let cover = downloads::local_cover_source(album_id, track.cover_or_default(224));
 
     let current_id =
         Memo::new(move |_| ctx.player.get().current.as_ref().map(|t| t.id).unwrap_or(0));
     let is_playing = move || current_id.get() == id;
     let is_selected = Memo::new(move |_| selected.with(|s| s.contains(&id)));
+    let likes = ctx.liked;
+    let is_liked = Memo::new(move |_| likes.get().song_ids.contains(&id));
+    let hover = RwSignal::new(false);
 
     let play = Rc::new({
         let ctx = ctx.clone();
@@ -423,12 +461,40 @@ fn TrackRow(
             }));
         }
     });
+    let navigate = use_navigate();
+    let go_album = {
+        let navigate = navigate.clone();
+        move |ev: web_sys::MouseEvent| {
+            ev.stop_propagation();
+            if album_id != 0 {
+                navigate(&format!("/album/{album_id}"), Default::default());
+            }
+        }
+    };
+    let ctx_like = ctx;
+    let like_click = {
+        let ctx_like = ctx_like;
+        move |ev: web_sys::MouseEvent| {
+            ev.stop_propagation();
+            player::toggle_like(&ctx_like, id);
+        }
+    };
+    let remove_name = name.clone();
+    let remove_click = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        if downloads::confirm_remove_download(&remove_name) {
+            downloads::remove_download(&ctx_like, id);
+        }
+    };
 
     view! {
         <div
-            class="track downloads"
+            class="track playlist downloads"
             class:playing=is_playing
+            class:focus=move || hover.get()
             class:selected=is_selected
+            on:mouseenter=move |_| hover.set(true)
+            on:mouseleave=move |_| hover.set(false)
             on:dblclick={
                 let play = Rc::clone(&play);
                 move |_| {
@@ -450,11 +516,20 @@ fn TrackRow(
                     on:change=move |_| toggle.run(id)
                 />
             </div>
-            <img src=move || cover.get() loading="lazy" alt="" />
+            <img
+                src=move || cover.get()
+                loading="lazy"
+                class:hover=move || hover.get()
+                on:click=go_album
+                alt=""
+            />
             <div class="title-and-artist">
                 <div class="container">
                     <div class="title">{name}</div>
-                    <div class="artist"><ArtistsInLine artists /></div>
+                    <div class="artist" title=meta_title.clone()>
+                        <ArtistsInLine artists />
+                        <span class="download-meta">{meta_inline.clone()}</span>
+                    </div>
                 </div>
                 <div></div>
             </div>
@@ -465,29 +540,23 @@ fn TrackRow(
                     view! { {album} }.into_any()
                 }}
             </div>
-            <div class="meta quality" title=quality.clone()>{quality.clone()}</div>
-            <div class="meta">{duration}</div>
-            <div class="meta size">{format.clone()}" · "{size.clone()}</div>
-            <div class="meta time">{downloaded_at.clone()}</div>
             <div class="actions">
-                <button title="播放" on:click={
-                    let play = Rc::clone(&play);
-                    move |ev: web_sys::MouseEvent| {
-                        ev.stop_propagation();
-                        play();
-                    }
-                }>
-                    <Icon name="play" />
+                <button
+                    title=move || if is_liked.get() { "取消喜欢" } else { "喜欢" }
+                    on:click=like_click
+                >
+                    <Show when=move || hover.get() && !is_liked.get()>
+                        <Icon name="heart" />
+                    </Show>
+                    <Show when=move || is_liked.get()>
+                        <Icon name="heart-solid" />
+                    </Show>
                 </button>
-            </div>
-            <div class="actions">
-                <button title="删除下载" on:click=move |ev: web_sys::MouseEvent| {
-                    ev.stop_propagation();
-                    downloads::remove_download(&ctx, id);
-                }>
+                <button title="删除下载" class="remove" on:click=remove_click>
                     <Icon name="x" />
                 </button>
             </div>
+            <div class="time">{duration}</div>
         </div>
     }
 }
