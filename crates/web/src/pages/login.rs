@@ -81,17 +81,36 @@ pub fn LoginAccountPage() -> impl IntoView {
         let ctx = ctx.clone();
         let navigate = navigate.clone();
         spawn_local(async move {
+            // The component can be torn down (login via phone, navigation)
+            // while a QR request is in flight; writing to its signals then
+            // panics with "reactive value that has already been disposed".
+            macro_rules! live {
+                () => {
+                    alive.get_untracked()
+                };
+            }
+            let set_info = |text: String| {
+                if live!() {
+                    qr_info.set(text);
+                }
+            };
             let fetch_qr = || async {
                 let mut last_err = String::new();
                 for _ in 0..3 {
+                    if !live!() {
+                        return None;
+                    }
                     match api::qr_key().await {
                         Ok(key) => match api::qr_create(&key).await {
                             Ok((url, img)) => {
+                                if !live!() {
+                                    return None;
+                                }
                                 if !img.is_empty() {
                                     qr_image.set(img);
                                 }
                                 if url.is_empty() {
-                                    qr_info.set("二维码生成失败".to_string());
+                                    set_info("二维码生成失败".to_string());
                                 }
                                 return Some(key);
                             }
@@ -101,14 +120,14 @@ pub fn LoginAccountPage() -> impl IntoView {
                     }
                     TimeoutFuture::new(1200).await;
                 }
-                qr_info.set(format!("获取二维码失败：{last_err}"));
+                set_info(format!("获取二维码失败：{last_err}"));
                 None
             };
 
             let mut key = fetch_qr().await.unwrap_or_default();
-            while alive.get_untracked() {
+            while live!() {
                 TimeoutFuture::new(1500).await;
-                if !alive.get_untracked() {
+                if !live!() {
                     break;
                 }
                 if mode.get_untracked() != "qrCode" {
@@ -120,27 +139,43 @@ pub fn LoginAccountPage() -> impl IntoView {
                 }
                 match api::qr_check(&key).await {
                     Ok(v) => {
+                        if !live!() {
+                            break;
+                        }
                         let code = api::code_of(&v);
                         match code {
                             800 => {
-                                qr_info.set("二维码已失效，请重新扫码".to_string());
+                                set_info("二维码已失效，请重新扫码".to_string());
                                 key = fetch_qr().await.unwrap_or_default();
                             }
-                            802 => qr_info.set("扫描成功，请在手机上确认登录".to_string()),
-                            801 => qr_info.set("打开网易云音乐APP扫码登录".to_string()),
+                            802 => set_info("扫描成功，请在手机上确认登录".to_string()),
+                            801 => set_info("打开网易云音乐APP扫码登录".to_string()),
                             803 => {
                                 api::sync_cookies_from_body(&v);
-                                qr_info.set("登录成功，请稍等...".to_string());
-                                ctx.toast("登录成功");
+                                set_info("登录成功，请稍等...".to_string());
                                 ctx.account_ready.set(false);
-                                ctx.refresh_account();
-                                navigate("/library", Default::default());
+                                let success = api::LoginSuccess {
+                                    profile: api::profile_from_account_body(&v),
+                                };
+                                let ctx2 = ctx.clone();
+                                spawn_local(async move {
+                                    if ctx2.finish_login(success).await.is_ok() {
+                                        ctx2.toast("登录成功");
+                                        navigate("/library", Default::default());
+                                    } else {
+                                        // Keep the session cookies; a later
+                                        // `/user/account` refresh decides.
+                                        ctx2.account_ready.set(true);
+                                        ctx2.refresh_account();
+                                        ctx2.toast("登录状态获取失败，请刷新页面重试");
+                                    }
+                                });
                                 break;
                             }
                             _ => {}
                         }
                     }
-                    Err(e) => qr_info.set(format!("检查登录状态失败：{e}")),
+                    Err(e) => set_info(format!("检查登录状态失败：{e}")),
                 }
             }
         });
@@ -167,13 +202,17 @@ pub fn LoginAccountPage() -> impl IntoView {
                 let cc_clean = cc.replace('+', "").replace(' ', "");
                 let ph_clean = ph.replace(' ', "");
                 match api::login_cellphone(&ph_clean, &pw, &cc_clean).await {
-                    Ok(_) => {
-                        processing.set(false);
-                        ctx2.toast("登录成功");
-                        ctx2.account_ready.set(false);
-                        ctx2.refresh_account();
-                        navigate("/library", Default::default());
-                    }
+                    Ok(success) => match ctx2.finish_login(success).await {
+                        Ok(()) => {
+                            processing.set(false);
+                            ctx2.toast("登录成功");
+                            navigate("/library", Default::default());
+                        }
+                        Err(e) => {
+                            processing.set(false);
+                            ctx2.toast(format!("登录失败：{e}"));
+                        }
+                    },
                     Err(e) => {
                         processing.set(false);
                         ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));
@@ -202,13 +241,17 @@ pub fn LoginAccountPage() -> impl IntoView {
             spawn_local(async move {
                 let em_clean = em.replace(' ', "");
                 match api::login_email(&em_clean, &pw).await {
-                    Ok(_) => {
-                        processing.set(false);
-                        ctx2.toast("登录成功");
-                        ctx2.account_ready.set(false);
-                        ctx2.refresh_account();
-                        navigate("/library", Default::default());
-                    }
+                    Ok(success) => match ctx2.finish_login(success).await {
+                        Ok(()) => {
+                            processing.set(false);
+                            ctx2.toast("登录成功");
+                            navigate("/library", Default::default());
+                        }
+                        Err(e) => {
+                            processing.set(false);
+                            ctx2.toast(format!("登录失败：{e}"));
+                        }
+                    },
                     Err(e) => {
                         processing.set(false);
                         ctx2.toast(format!("登录失败，请检查账号密码是否正确：{e}"));

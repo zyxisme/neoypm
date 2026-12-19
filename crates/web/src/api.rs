@@ -189,11 +189,31 @@ pub fn sync_cookies_from_body(value: &Value) {
     }
 }
 
+/**
+ * Outcome of a successful login whose cookies have already been persisted:
+ * the profile NetEase returned alongside it, when present.
+ */
+pub struct LoginSuccess {
+    pub profile: Option<UserProfile>,
+}
+
+/// Extract the profile from a login/account response body. NetEase returns it
+/// under `profile`; tolerate an empty object the same way as a missing one.
+pub fn profile_from_account_body(value: &Value) -> Option<UserProfile> {
+    let profile = value.get("profile")?;
+    if !profile.is_object() {
+        return None;
+    }
+    parse(profile.clone())
+        .ok()
+        .filter(|p: &UserProfile| p.user_id != 0)
+}
+
 pub async fn login_cellphone(
     phone: &str,
     password: &str,
     countrycode: &str,
-) -> Result<Value, String> {
+) -> Result<LoginSuccess, String> {
     let v = api_post(
         "/login/cellphone",
         &[
@@ -206,14 +226,15 @@ pub async fn login_cellphone(
     .await?;
     let code = code_of(&v);
     if code == 200 {
+        let profile = profile_from_account_body(&v);
         sync_cookies_from_body(&v);
-        Ok(v)
+        Ok(LoginSuccess { profile })
     } else {
         Err(msg_of(&v))
     }
 }
 
-pub async fn login_email(email: &str, password: &str) -> Result<Value, String> {
+pub async fn login_email(email: &str, password: &str) -> Result<LoginSuccess, String> {
     let v = api_post(
         "/login",
         &[
@@ -225,10 +246,26 @@ pub async fn login_email(email: &str, password: &str) -> Result<Value, String> {
     .await?;
     let code = code_of(&v);
     if code == 200 {
+        let profile = profile_from_account_body(&v);
         sync_cookies_from_body(&v);
-        Ok(v)
+        Ok(LoginSuccess { profile })
     } else {
         Err(msg_of(&v))
+    }
+}
+
+/// Establish the logged-in state after a successful login. The profile that
+/// NetEase returns with the login response is authoritative; `/user/account`
+/// is only asked when it is missing, so a flaky second request can no longer
+/// log the user straight back out.
+pub async fn establish_login(success: LoginSuccess) -> Result<UserProfile, String> {
+    if let Some(profile) = success.profile {
+        return Ok(profile);
+    }
+    match fetch_account().await {
+        Ok(Some(profile)) => Ok(profile),
+        Ok(None) => Err("登录状态获取失败，请重试".to_string()),
+        Err(e) => Err(format!("登录状态获取失败：{e}")),
     }
 }
 

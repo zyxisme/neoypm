@@ -248,6 +248,11 @@ impl NcmClient {
         self.anonymous_token.read().unwrap().clone()
     }
 
+    /// The `NMTID` captured from the upstream, empty until one was issued.
+    pub fn nmtid_value(&self) -> String {
+        self.nmtid.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn set_anonymous_token(&self, token: String) {
         if token.is_empty() {
             return;
@@ -421,9 +426,12 @@ impl NcmClient {
     /// Send an upstream request with the selected crypto scheme.
     pub async fn send(&self, uri: &str, data: Value, options: RequestOptions) -> ApiResult {
         let crypto = options.crypto.unwrap_or(CryptoKind::Eapi);
-        let cookie = self.resolve_cookie(&options);
-        let cookie = if has_cookie(&cookie) || !cookie.is_empty() {
-            self.process_cookie_object(cookie, crypto)
+        let caller_cookie = self.resolve_cookie(&options);
+        // Upstream only probes for a server-issued NMTID when the caller did
+        // not supply one; `process_cookie_object` always fills a value in.
+        let sent_nmtid = caller_cookie.contains_key("NMTID");
+        let cookie = if has_cookie(&caller_cookie) || !caller_cookie.is_empty() {
+            self.process_cookie_object(caller_cookie, crypto)
         } else {
             self.process_cookie_object(CookieMap::new(), crypto)
         };
@@ -439,6 +447,11 @@ impl NcmClient {
             headers.push(("X-Real-IP".into(), ip.into()));
             headers.push(("X-Forwarded-For".into(), ip.into()));
         }
+        // Upstream `request.js` sends the processed cookie map as a `Cookie`
+        // header for *every* crypto scheme, weapi included. Without it a weapi
+        // call (login, `/user/account`, ...) reaches NetEase anonymously even
+        // when the browser holds a valid `MUSIC_U`.
+        headers.push(("Cookie".into(), cookie_obj_to_string(&cookie)));
 
         let mut data_map: Map<String, Value> = match data {
             Value::Object(m) => m,
@@ -494,6 +507,8 @@ impl NcmClient {
             CryptoKind::Eapi | CryptoKind::Api => {
                 let header =
                     build_eapi_header(&cookie, &csrf, crypto == CryptoKind::Eapi, &data_map);
+                // eapi/api replace the generic header with the reduced eapi header set.
+                headers.retain(|(k, _)| k != "Cookie");
                 headers.push(("Cookie".into(), cookie_obj_to_string(&header)));
                 let ua = options.ua.clone().unwrap_or_else(|| {
                     let os = cookie.get("os").and_then(|v| v.as_str()).unwrap_or("pc");
@@ -577,12 +592,37 @@ impl NcmClient {
             .iter()
             .filter_map(|v| v.to_str().ok().map(clean_set_cookie))
             .collect();
-        let _ = &self.nmtid;
         let bytes = match response.bytes().await {
             Ok(b) => b,
             Err(e) => return Err(NcmResponse::error(502, 502, e.to_string())),
         };
+        self.capture_nmtid(&raw_cookies, crypto, sent_nmtid);
         self.finish_response(bytes.to_vec(), upstream_status, raw_cookies, use_e_r)
+    }
+
+    /// Upstream captures the `NMTID` issued to a request that went out without
+    /// one and reuses it for every later request, so NetEase sees a stable
+    /// session instead of a fresh random id per call.
+    fn capture_nmtid(&self, clean_cookies: &[String], crypto: CryptoKind, sent_nmtid: bool) {
+        if crypto != CryptoKind::Eapi
+            || sent_nmtid
+            || self.nmtid.read().map(|g| !g.is_empty()).unwrap_or(true)
+        {
+            return;
+        }
+        for raw in clean_cookies {
+            let value = raw
+                .split(';')
+                .map(str::trim)
+                .find_map(|pair| pair.strip_prefix("NMTID="))
+                .filter(|v| !v.is_empty());
+            if let Some(value) = value {
+                if let Ok(mut guard) = self.nmtid.write() {
+                    *guard = value.to_string();
+                }
+                return;
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

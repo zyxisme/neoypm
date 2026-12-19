@@ -201,6 +201,66 @@ async fn eapi_encrypted_response_is_decrypted() {
     assert_eq!(result.body["result"]["songs"][0]["name"], "七里香");
 }
 
+#[tokio::test]
+async fn weapi_requests_forward_login_cookies_upstream() {
+    // Regression: `/user/account` and the password logins are weapi. The
+    // browser's `MUSIC_U` used to be dropped for weapi, so NetEase saw every
+    // request as anonymous and the app logged the user straight back out.
+    let (base, captured) = start_mock(json!({"code": 200}).to_string(), None).await;
+    let client = NcmClient::new(temp_dir(), true).unwrap();
+    let p = params(&[
+        ("timestamp", "1"),
+        ("domain", &base),
+        ("cookie", "MUSIC_U=abc; __csrf=xyz"),
+    ]);
+    dispatch(&client, "/user/account", &p)
+        .await
+        .unwrap()
+        .unwrap();
+    let cap = captured.lock().unwrap();
+    assert_eq!(cap[0].path, "/weapi/nuser/account/get");
+    let cookie_header = cap[0]
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.clone())
+        .expect("weapi request must carry a Cookie header");
+    assert!(cookie_header.contains("MUSIC_U=abc"), "{cookie_header}");
+    assert!(cookie_header.contains("__csrf=xyz"), "{cookie_header}");
+}
+
+#[tokio::test]
+async fn eapi_probe_captures_nmtid_and_reuses_it() {
+    let (base, captured) = start_mock(
+        json!({"code": 200}).to_string(),
+        Some("NMTID=00OCAPTURED; Max-Age=1; Path=/".to_string()),
+    )
+    .await;
+    let client = NcmClient::new(temp_dir(), true).unwrap();
+    let p = params(&[("uid", "1"), ("domain", &base)]);
+    dispatch(&client, "/likelist", &p).await.unwrap().unwrap();
+    dispatch(&client, "/likelist", &p).await.unwrap().unwrap();
+    let cap = captured.lock().unwrap();
+    assert_eq!(cap.len(), 2);
+    let cookie_header = |i: usize| {
+        cap[i]
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    // First request had no NMTID, the second one reuses the server-issued value.
+    assert!(!cookie_header(0).contains("NMTID=00OCAPTURED"));
+    assert!(
+        cookie_header(1).contains("NMTID=00OCAPTURED"),
+        "{}",
+        cookie_header(1)
+    );
+    // The captured value is preferred over a freshly generated one.
+    assert_eq!(client.nmtid_value(), "00OCAPTURED");
+}
+
 #[test]
 fn supported_routes_are_stable() {
     assert_eq!(ncm_api::SUPPORTED_ROUTES.len(), 81);

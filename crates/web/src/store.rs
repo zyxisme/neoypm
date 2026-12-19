@@ -1019,15 +1019,7 @@ impl AppCtx {
         let ctx = self.clone();
         spawn_local(async move {
             match api::fetch_account().await {
-                Ok(Some(profile)) => {
-                    ctx.user.set(Some(profile));
-                    ctx.login_mode.set(Some("account".to_string()));
-                    ctx.persist_data();
-                    ctx.reload_bump.update(|n| *n += 1);
-                    ctx.refresh_likelist();
-                    // Load daily songs for the home card.
-                    ctx.load_daily_tracks();
-                }
+                Ok(Some(profile)) => ctx.apply_account(profile),
                 Ok(None) => {
                     if ctx.login_mode.get_untracked().as_deref() != Some("username") {
                         ctx.user.set(None);
@@ -1039,6 +1031,9 @@ impl AppCtx {
                     ctx.load_daily_tracks();
                 }
                 Err(_) => {
+                    // A transient failure (offline, upstream hiccup) must not
+                    // clear a session the user just signed into. Keep the
+                    // persisted state so a later refresh can confirm it.
                     if ctx.login_mode.get_untracked().as_deref() == Some("username") {
                         ctx.refresh_likelist();
                     }
@@ -1047,6 +1042,26 @@ impl AppCtx {
             ctx.account_ready.set(true);
             ctx.refresh_personal_fm();
         });
+    }
+
+    /// Adopt a profile that NetEase just confirmed for this session.
+    pub fn apply_account(&self, profile: UserProfile) {
+        self.user.set(Some(profile));
+        self.login_mode.set(Some("account".to_string()));
+        self.persist_data();
+        self.reload_bump.update(|n| *n += 1);
+        self.refresh_likelist();
+        // Load daily songs for the home card.
+        self.load_daily_tracks();
+        self.account_ready.set(true);
+    }
+
+    /// Complete a password login: establish the session from the login
+    /// response without depending on a second `/user/account` round trip.
+    pub async fn finish_login(&self, success: api::LoginSuccess) -> Result<(), String> {
+        let profile = api::establish_login(success).await?;
+        self.apply_account(profile);
+        Ok(())
     }
 
     pub fn refresh_likelist(&self) {
